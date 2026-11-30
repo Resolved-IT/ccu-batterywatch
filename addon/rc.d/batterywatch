@@ -1,0 +1,54 @@
+#!/bin/sh
+# BatteryWatch add-on service for CCU3 / OpenCCU: start, stop, restart, info, uninstall.
+# Reads the CCU only (XML-RPC, JSON-RPC), sends battery values outbound to BatteryWatch, never controls a device.
+ADDON=batterywatch
+ADDON_DIR=/usr/local/addons/$ADDON
+BIN=$ADDON_DIR/bin/batterywatch-ccu
+PIDFILE=/var/run/$ADDON.pid
+VERSION=$(cat "$ADDON_DIR/VERSION" 2>/dev/null)
+
+# Tile under Einstellungen -> Systemsteuerung (/etc/config/hm_addons.cfg)
+register() {
+  [ -f "$ADDON_DIR/register.tcl" ] && tclsh "$ADDON_DIR/register.tcl" add >/dev/null 2>&1
+  return 0
+}
+
+start() {
+  register
+  [ -x "$BIN" ] || return 1
+  if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
+    return 0
+  fi
+  # Low priority and a small heap: the CCU's own services come first
+  export GOGC=50 GOMEMLIMIT=40MiB
+  start-stop-daemon -S -q -b -m -p "$PIDFILE" -N 10 -x "$BIN" -- run -syslog \
+    -config "$ADDON_DIR/etc/config.json" -data "$ADDON_DIR/data"
+}
+
+stop() {
+  start-stop-daemon -K -q -p "$PIDFILE" 2>/dev/null
+  rm -f "$PIDFILE"
+}
+
+case "$1" in
+  ""|start) start ;;
+  stop) stop ;;
+  restart) stop; sleep 1; start ;;
+  info)
+    # ASCII only: the WebUI reads this as ISO-8859-1, so umlauts and quotes go as HTML entities
+    echo "Info: <b>BatteryWatch</b><br>Sendet Batteriest&auml;nde (schwach, Spannung, erreichbar) an BatteryWatch. Nur lesend, keine Steuerung.<br>Koppeln unter &bdquo;Einstellen&ldquo; oder Systemsteuerung &rarr; BatteryWatch mit einem Code aus der App (Einstellungen &rarr; Connectoren)."
+    echo "Name: BatteryWatch"
+    echo "Version: $VERSION"
+    echo "Operations: uninstall restart"
+    echo "Config-Url: /addons/$ADDON/index.cgi"
+    ;;
+  uninstall)
+    stop
+    [ -f "$ADDON_DIR/register.tcl" ] && tclsh "$ADDON_DIR/register.tcl" remove >/dev/null 2>&1
+    rm -rf "$ADDON_DIR"
+    rm -f "/usr/local/etc/config/rc.d/$ADDON"
+    rm -rf "/usr/local/etc/config/addons/www/$ADDON"
+    ;;
+  *) echo "usage: $0 {start|stop|restart|info|uninstall}"; exit 1 ;;
+esac
+exit 0

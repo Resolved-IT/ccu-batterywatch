@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="{{.Lang}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{t .T "title"}}</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'%3E%3Crect width='512' height='512' rx='112' fill='%2310B981'/%3E%3Crect x='216' y='100' width='80' height='40' rx='14' fill='%2309090B'/%3E%3Crect x='156' y='128' width='200' height='284' rx='56' fill='%2309090B'/%3E%3Crect x='204' y='226' width='38' height='78' rx='19' fill='%2334D399'/%3E%3Crect x='270' y='226' width='38' height='78' rx='19' fill='%2334D399'/%3E%3C/svg%3E">
+<style>
+:root { color-scheme: light dark; --bg:#FAFAFA; --surface:#FFFFFF; --elevated:#F4F4F5; --border:#D4D4D8; --text:#18181B; --muted:#52525B; --accent:#047857; --accent-hover:#065F46; --accent-on:#FFFFFF; --critical:#B91C1C; --ok:#047857; --warn:#B45309; }
+@media (prefers-color-scheme: dark) { :root { --bg:#09090B; --surface:#18181B; --elevated:#27272A; --border:#3F3F46; --text:#FAFAFA; --muted:#A1A1AA; --accent:#10B981; --accent-hover:#34D399; --accent-on:#052E16; --critical:#F87171; --ok:#34D399; --warn:#FBBF24; } }
+* { box-sizing: border-box; }
+body { margin:0; background:var(--bg); color:var(--text); font:16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+main { max-width:42rem; margin:0 auto; padding:24px 16px 48px; display:flex; flex-direction:column; gap:16px; }
+h1 { font-size:22px; margin:0; } h2 { font-size:18px; margin:0 0 8px; }
+p { margin:0 0 8px; } .muted { color:var(--muted); font-size:14px; }
+a { color:var(--accent); text-underline-offset:3px; }
+section, details { background:var(--surface); border:1px solid var(--border); border-radius:12px; padding:16px; }
+summary { cursor:pointer; font-weight:600; min-height:44px; display:flex; align-items:center; justify-content:space-between; gap:8px; list-style:none; }
+summary::-webkit-details-marker { display:none; }
+summary::after { content:""; width:8px; height:8px; margin-right:6px; border-right:2px solid currentColor; border-bottom:2px solid currentColor; transform:rotate(45deg) translateY(-3px); transition:transform .15s; flex:none; }
+details[open] > summary::after { transform:rotate(-135deg) translateY(-3px); }
+label { display:block; font-weight:500; margin:12px 0 4px; }
+input[type=text], input[type=password], input[type=url] { width:100%; min-height:44px; padding:8px 12px; border:1px solid var(--border); border-radius:8px; background:var(--bg); color:var(--text); font:inherit; }
+.actions { display:flex; flex-wrap:wrap; gap:8px; margin-top:12px; }
+button, .button { display:inline-flex; align-items:center; gap:6px; min-height:44px; padding:8px 16px; border-radius:8px; border:1px solid var(--border); background:var(--surface); color:var(--text); font:inherit; font-weight:600; cursor:pointer; text-decoration:none; }
+button.primary, .button.primary { background:var(--accent); border-color:var(--accent); color:var(--accent-on); }
+button.danger { color:var(--critical); border-color:var(--critical); }
+button.small { min-height:36px; padding:4px 12px; font-size:14px; }
+:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+.note { padding:12px; border-radius:8px; border:1px solid var(--border); }
+.note.ok { border-color:var(--ok); } .note.error { border-color:var(--critical); color:var(--critical); }
+dl { display:grid; grid-template-columns:auto 1fr; gap:4px 16px; margin:8px 0 0; } dt { color:var(--muted); } dd { margin:0; font-variant-numeric:tabular-nums; }
+header { display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; }
+.brand { display:flex; align-items:center; gap:10px; }
+.brand svg { width:36px; height:36px; flex:none; }
+.badge { display:inline-flex; align-items:center; gap:6px; padding:2px 10px; border-radius:999px; border:1px solid var(--border); font-size:14px; font-weight:600; }
+.badge::before { content:""; width:8px; height:8px; border-radius:50%; background:currentColor; }
+.badge.ok { color:var(--ok); border-color:var(--ok); } .badge.off { color:var(--muted); } .badge.error { color:var(--critical); border-color:var(--critical); }
+.status-head { display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:8px; }
+.status-head h2 { margin:0; }
+.links { display:flex; flex-wrap:wrap; gap:8px; }
+.ext { width:14px; height:14px; flex:none; margin-left:2px; vertical-align:-2px; }
+a:not(.button) .ext { display:inline-block; }
+.sr-only { position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; border:0; }
+.danger-zone { border-color:var(--critical); }
+.check { display:flex; align-items:flex-start; gap:10px; margin:12px 0 0; font-weight:400; }
+.check input { width:20px; height:20px; margin:2px 0 0; flex:none; accent-color:var(--critical); }
+footer { display:flex; flex-wrap:wrap; gap:4px 16px; justify-content:space-between; color:var(--muted); font-size:14px; }
+footer nav { display:flex; flex-wrap:wrap; gap:4px 16px; }
+footer a { color:var(--muted); display:inline-flex; min-height:32px; align-items:center; }
+button, .button, a, input { transition:background-color .15s, border-color .15s, color .15s, opacity .15s; }
+button:hover, .button:hover { background:var(--elevated); border-color:var(--muted); }
+button.primary:hover, .button.primary:hover { background:var(--accent-hover); border-color:var(--accent-hover); }
+button.danger:hover { background:var(--critical); border-color:var(--critical); color:var(--surface); }
+a:hover { text-decoration-thickness:2px; } footer a:hover { color:var(--text); }
+summary:hover { color:var(--accent); }
+input[type=text]:hover, input[type=password]:hover, input[type=url]:hover { border-color:var(--muted); }
+.check { cursor:pointer; }
+/* Disconnect stays disabled until the box is ticked (no script; required + server check stay as fallback) */
+form:has(input[name=confirm]:not(:checked)) button.danger { opacity:.45; cursor:not-allowed; pointer-events:none; }
+@media (prefers-reduced-motion: reduce) { * { transition:none !important; } }
+</style>
+</head>
+<body>
+<main>
+<header>
+  <div class="brand">
+    <svg viewBox="0 0 512 512" aria-hidden="true"><rect width="512" height="512" rx="112" fill="#10B981"/><rect x="216" y="100" width="80" height="40" rx="14" fill="#09090B"/><rect x="156" y="128" width="200" height="284" rx="56" fill="#09090B"/><rect x="204" y="226" width="38" height="78" rx="19" fill="#34D399"/><rect x="270" y="226" width="38" height="78" rx="19" fill="#34D399"/></svg>
+    <h1>{{t .T "title"}}</h1>
+  </div>
+  {{if .LoggedIn}}<form method="post"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="action" value="logout"><button class="small" type="submit">{{t .T "logout"}}</button></form>{{end}}
+</header>
+<p class="muted">{{t .T "intro"}}</p>
+{{if .Message}}<p class="note ok" role="status">{{.Message}}</p>{{end}}
+{{if .Error}}<p class="note error" role="alert">{{.Error}}</p>{{end}}
+
+{{if not .LoggedIn}}
+<section aria-labelledby="login">
+  <h2 id="login">{{t .T "loginTitle"}}</h2>
+  <p class="muted">{{t .T "loginHint"}}</p>
+  <form method="post">
+    <input type="hidden" name="action" value="login">
+    <label for="user">{{t .T "user"}}</label>
+    <input type="text" id="user" name="user" value="Admin" autocomplete="username" required>
+    <label for="password">{{t .T "password"}}</label>
+    <input type="password" id="password" name="password" autocomplete="current-password">
+    <div class="actions"><button class="primary" type="submit">{{t .T "login"}}</button></div>
+  </form>
+</section>
+{{else}}
+
+<section aria-labelledby="status">
+  <div class="status-head">
+    <h2 id="status">{{t .T "statusTitle"}}</h2>
+    {{if not .Paired}}<span class="badge off">{{t .T "badgeNotPaired"}}</span>
+    {{else if and .Status .Status.Stopped}}<span class="badge error">{{t .T "badgeRefused"}}</span>
+    {{else}}<span class="badge ok">{{t .T "badgePaired"}}</span>{{end}}
+  </div>
+  {{if not .Paired}}<p>{{t .T "notPaired"}}</p>
+  {{else}}
+    <p>{{t .T "pairedWithLabel"}} <a href="{{.Server}}" target="_blank" rel="noopener noreferrer">{{.Server}}<svg class="ext" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg><span class="sr-only"> {{t $.T "newTab"}}</span></a></p>
+    {{with .Status}}
+      {{if .Stopped}}<p class="note error" role="alert">{{t $.T "stopped"}}</p>{{end}}
+      <dl>
+        <dt>{{t $.T "devices"}}</dt><dd>{{.Devices}}</dd>
+        <dt>{{t $.T "withKey"}}</dt><dd>{{.WithMatchKey}}</dd>
+        <dt>{{t $.T "queue"}}</dt><dd>{{.QueueLength}}</dd>
+        <dt>{{t $.T "lastSuccess"}}</dt><dd>{{if .LastSuccess.IsZero}}{{t $.T "never"}}{{else}}{{.LastSuccess.Local.Format "02.01.2006 15:04"}}{{end}}</dd>
+        {{if .LastError}}<dt>{{t $.T "lastError"}}</dt><dd>{{.LastError}}</dd>{{end}}
+      </dl>
+      {{if not .NamesAvailable}}<p class="muted">{{t $.T "namesMissing"}}</p>{{end}}
+    {{else}}<p class="muted">{{t .T "noStatus"}}</p>{{end}}
+  {{end}}
+</section>
+
+{{if .Server}}
+<section aria-labelledby="app">
+  <h2 id="app">{{t .T "appTitle"}}</h2>
+  <p class="muted">{{if .Paired}}{{t .T "appHintPaired"}}{{else}}{{t .T "appHintUnpaired"}}{{end}}</p>
+  <div class="links">
+    {{if .Paired}}
+      <a class="button primary" href="{{.Server}}/devices" target="_blank" rel="noopener noreferrer">{{t .T "linkDevices"}}<svg class="ext" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg><span class="sr-only"> {{t $.T "newTab"}}</span></a>
+      <a class="button" href="{{.Server}}/round" target="_blank" rel="noopener noreferrer">{{t .T "linkRound"}}<svg class="ext" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg><span class="sr-only"> {{t $.T "newTab"}}</span></a>
+      <a class="button" href="{{.Server}}/settings#connectors" target="_blank" rel="noopener noreferrer">{{t .T "linkConnectors"}}<svg class="ext" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg><span class="sr-only"> {{t $.T "newTab"}}</span></a>
+    {{else}}
+      <a class="button primary" href="{{.Server}}/settings#connectors" target="_blank" rel="noopener noreferrer">{{t .T "linkCreateCode"}}<svg class="ext" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg><span class="sr-only"> {{t $.T "newTab"}}</span></a>
+      <a class="button" href="{{.Server}}" target="_blank" rel="noopener noreferrer">{{t .T "linkOpenApp"}}<svg class="ext" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg><span class="sr-only"> {{t $.T "newTab"}}</span></a>
+    {{end}}
+  </div>
+</section>
+{{end}}
+
+{{if not .Paired}}
+<section aria-labelledby="pair">
+  <h2 id="pair">{{t .T "pairTitle"}}</h2>
+  <p class="muted">{{t .T "pairHint"}}</p>
+  <form method="post">
+    <input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="action" value="pair">
+    <label for="code">{{t .T "code"}}</label>
+    <input type="text" id="code" name="code" placeholder="XXXX-XXXX" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" maxlength="11" required>
+    <label for="name">{{t .T "name"}}</label>
+    <input type="text" id="name" name="name" placeholder="CCU" maxlength="100">
+    <div class="actions"><button class="primary" type="submit">{{t .T "pair"}}</button></div>
+  </form>
+</section>
+{{end}}
+
+<section aria-labelledby="ccu">
+  <h2 id="ccu">{{t .T "ccuTitle"}}</h2>
+  <p class="muted">{{t .T "ccuHint"}}</p>
+  <form method="post">
+    <input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="action" value="ccuUser">
+    <label for="ccu_user">{{t .T "ccuUser"}}</label>
+    <input type="text" id="ccu_user" name="ccu_user" value="{{.CCUUser}}" autocomplete="off">
+    <label for="ccu_password">{{t .T "ccuPassword"}}</label>
+    <input type="password" id="ccu_password" name="ccu_password" autocomplete="new-password" aria-describedby="pwhint">
+    <p id="pwhint" class="muted">{{if .PasswordSet}}{{t .T "ccuPasswordSet"}}{{else}}{{t .T "ccuUserTip"}}{{end}}</p>
+    <div class="actions">
+      <button class="primary" type="submit">{{t .T "save"}}</button>
+      {{if .CCUUser}}<button type="submit" name="clear" value="1">{{t .T "remove"}}</button>{{end}}
+    </div>
+  </form>
+</section>
+
+<details{{if .Custom}} open{{end}}>
+  <summary>{{t .T "advanced"}}</summary>
+  <form method="post">
+    <input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="action" value="server">
+    <label for="server_url">{{t .T "serverUrl"}}</label>
+    <input type="url" id="server_url" name="server_url" value="{{if .Custom}}{{.Server}}{{end}}" placeholder="https://batterywatch.resolved-it.de" aria-describedby="serverhint">
+    <p id="serverhint" class="muted">{{t .T "serverHint"}}</p>
+    <div class="actions"><button type="submit">{{t .T "save"}}</button></div>
+  </form>
+</details>
+
+{{if .Paired}}
+<section class="danger-zone" aria-labelledby="unpair">
+  <h2 id="unpair">{{t .T "unpairTitle"}}</h2>
+  <p id="unpairhint" class="muted">{{t .T "unpairHint"}}</p>
+  <form method="post">
+    <input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="action" value="unpair">
+    <label class="check"><input type="checkbox" name="confirm" value="1" required> {{t .T "unpairConfirm"}}</label>
+    <div class="actions"><button class="danger" type="submit" aria-describedby="unpairhint">{{t .T "unpair"}}</button></div>
+  </form>
+</section>
+{{end}}
+{{end}}
+
+<footer>
+  <span>{{t .T "version"}} {{.Version}}</span>
+  <nav aria-label="{{t .T "linksLabel"}}">
+    {{if .LoggedIn}}<a href="/">{{t .T "linkCcu"}}</a>{{end}}
+    <a href="https://batterywatch.resolved-it.de" target="_blank" rel="noopener noreferrer">batterywatch.resolved-it.de<svg class="ext" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg><span class="sr-only"> {{t $.T "newTab"}}</span></a>
+    <a href="https://batterywatch.resolved-it.de/legal/privacy" target="_blank" rel="noopener noreferrer">{{t .T "linkPrivacy"}}<svg class="ext" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg><span class="sr-only"> {{t $.T "newTab"}}</span></a>
+    <a href="https://batterywatch.resolved-it.de/legal/imprint" target="_blank" rel="noopener noreferrer">{{t .T "linkImprint"}}<svg class="ext" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg><span class="sr-only"> {{t $.T "newTab"}}</span></a>
+  </nav>
+</footer>
+</main>
+</body>
+</html>

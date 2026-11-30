@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://batterywatch.invalid/schemas/connector/inventory-v1.json",
+  "title": "BatteryWatch connector inventory v1 (POST /connector/v1/inventory)",
+  "type": "object",
+  "required": ["schema_version", "snapshot_id", "devices"],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "snapshot_id": { "type": "string", "minLength": 1, "maxLength": 64, "description": "Same for all chunks of one snapshot" },
+    "chunk_index": { "type": "integer", "minimum": 0 },
+    "final": { "type": "boolean", "description": "Last chunk: devices of this connector missing from the snapshot become inactive" },
+    "devices": {
+      "type": "array",
+      "maxItems": 500,
+      "items": {
+        "type": "object",
+        "required": ["external_id"],
+        "properties": {
+          "external_id": { "type": "string", "minLength": 1, "maxLength": 255, "description": "Stable registry id, not the display name" },
+          "name": { "type": ["string", "null"], "maxLength": 200 },
+          "room": { "type": ["string", "null"], "maxLength": 100 },
+          "manufacturer": { "type": ["string", "null"], "maxLength": 200 },
+          "model": { "type": ["string", "null"], "maxLength": 200 },
+          "model_id": { "type": ["string", "null"], "maxLength": 200, "description": "Home Assistant model_id (optional, connector 0.2+)" },
+          "hw_version": { "type": ["string", "null"], "maxLength": 100, "description": "Hardware version (optional, connector 0.2+)" },
+          "floor": { "type": ["string", "null"], "maxLength": 100, "description": "Floor of the room (optional, connector 0.3+)" },
+          "floor_level": { "type": ["integer", "null"], "minimum": -50, "maximum": 200, "description": "Floor level for sorting, 0 = ground floor (optional, connector 0.3+)" },
+          "match_key": { "type": ["string", "null"], "pattern": "^[0-9a-f]{64}$", "description": "HMAC-SHA256 (hex) of the normalized serial with the household match_secret from the config; same key = same device across connectors (D20). Never the serial itself (optional, HA connector 0.4+)" },
+          "slots": {
+            "type": "array",
+            "maxItems": 8,
+            "items": {
+              "type": "object",
+              "properties": {
+                "slot_key": { "type": "string", "maxLength": 64, "default": "main" },
+                "battery_type": { "type": ["string", "null"], "description": "Suggestion (code or alias); never overrides a type set by a person" },
+                "quantity": { "type": ["integer", "null"], "minimum": 1, "maximum": 100 }
+              },
+              "additionalProperties": false
+            }
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "additionalProperties": false
+}

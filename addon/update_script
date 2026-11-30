@@ -1,0 +1,35 @@
+#!/bin/sh
+# Installs or updates the BatteryWatch add-on on a CCU3 or OpenCCU. The CCU runs this from the unpacked archive
+# ($1 = platform, e.g. CCU3 or HM-RASPBERRYMATIC) and restarts afterwards; the rc.d script then starts the service.
+# A config.json (token, salt) from an earlier version is kept.
+ADDON=batterywatch
+ADDON_DIR=/usr/local/addons/$ADDON
+RCD_DIR=/usr/local/etc/config/rc.d
+WWW_DIR=/usr/local/etc/config/addons/www/$ADDON
+
+mount | grep -q " /usr/local " || mount /usr/local 2>/dev/null
+
+case "$(uname -m)" in
+  armv7l|armv6l) ARCH=armv7 ;;
+  aarch64|arm64) ARCH=arm64 ;;
+  x86_64|amd64)  ARCH=amd64 ;;
+  *) echo "BatteryWatch: architecture $(uname -m) is not supported" >&2; exit 1 ;;
+esac
+
+[ -x "$RCD_DIR/$ADDON" ] && "$RCD_DIR/$ADDON" stop >/dev/null 2>&1
+
+mkdir -p "$ADDON_DIR/bin" "$ADDON_DIR/etc" "$ADDON_DIR/data" "$RCD_DIR" "$WWW_DIR"
+chmod 700 "$ADDON_DIR/etc" "$ADDON_DIR/data"
+cp -f "$ADDON/bin/batterywatch-ccu-$ARCH" "$ADDON_DIR/bin/batterywatch-ccu"
+chmod 755 "$ADDON_DIR/bin/batterywatch-ccu"
+cp -f "$ADDON/VERSION" "$ADDON/LICENSE" "$ADDON/README.md" "$ADDON_DIR/"
+cp -f "rc.d/$ADDON" "$RCD_DIR/$ADDON"
+# Settings page in the WebUI: /addons/batterywatch/index.cgi
+cp -f www/index.cgi "$WWW_DIR/"
+chmod 755 "$WWW_DIR/index.cgi"
+# Tile under Einstellungen -> Systemsteuerung
+cp -f register.tcl "$ADDON_DIR/register.tcl"
+tclsh "$ADDON_DIR/register.tcl" add
+chmod 755 "$RCD_DIR/$ADDON"
+sync
+exit 0

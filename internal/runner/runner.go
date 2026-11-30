@@ -1,0 +1,467 @@
+// Package runner is the connector's loop (CONNECTORS.md "Timing and resilience"): inventory and all values at start
+// and every 6 hours, cached CCU values every 2 minutes, changes batched (server config, default 5 min) but a new
+// low-battery flag sent after 30 s, heartbeat every 15 min. The queue survives restarts, is bounded (5000 events,
+// 7 days) and collapses unchanged values. Offline means no data, never invented values. It sends no commands.
+package runner
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"math"
+	mrand "math/rand/v2"
+	"os"
+	"path/filepath"
+	"strconv"
+	"time"
+
+	"github.com/Resolved-IT/batterywatch/connectors/ccu/internal/bw"
+	"github.com/Resolved-IT/batterywatch/connectors/ccu/internal/ccu"
+	"github.com/Resolved-IT/batterywatch/connectors/ccu/internal/collect"
+	"github.com/Resolved-IT/batterywatch/connectors/ccu/internal/webui"
+)
+
+const (
+	PollInterval      = 2 * time.Minute
+	ReconcileInterval = 6 * time.Hour
+	PromptDelay       = 30 * time.Second
+	QueueMaxEvents    = 5000
+	QueueMaxAge       = 7 * 24 * time.Hour
+	BackoffMin        = 30 * time.Second
+	BackoffMax        = 30 * time.Minute
+)
+
+// Runner holds the state of one paired connector.
+type Runner struct {
+	CCU      *ccu.Client
+	BW       *bw.Client
+	Salt     string
+	CCUUser  string
+	CCUPass  string
+	DataDir  string
+	Log      *slog.Logger
+	Now      func() time.Time
+	Interval func(time.Duration) time.Duration // jitter hook for tests
+
+	Devices map[string]collect.Device
+	last    map[string]collect.Reading
+	meta    map[string]ccu.Meta
+	Queue   []bw.Event
+	Dropped int64
+	Stopped bool
+
+	matchSecret       string
+	batch             time.Duration
+	heartbeat         time.Duration
+	maxEvents         int
+	maxDevices        int
+	backoff           int
+	notBefore         time.Time
+	promptAt          time.Time
+	nextPoll          time.Time
+	nextBatch         time.Time
+	nextHeartbeat     time.Time
+	nextReconcile     time.Time
+	LastSuccess       time.Time
+	LastError         string
+	namesUnavailable  bool
+	reconcileFailures int
+	// partial: the last device list missed an interface, so the inventory is not complete (no removals)
+	partial bool
+}
+
+func New(c *ccu.Client, b *bw.Client, salt, dataDir string, log *slog.Logger) *Runner {
+	return &Runner{
+		CCU: c, BW: b, Salt: salt, DataDir: dataDir, Log: log, Now: time.Now,
+		Interval: func(d time.Duration) time.Duration { return time.Duration(float64(d) * (0.8 + 0.4*mrand.Float64())) },
+		Devices:  map[string]collect.Device{}, last: map[string]collect.Reading{}, meta: map[string]ccu.Meta{},
+		batch: 5 * time.Minute, heartbeat: 15 * time.Minute, maxEvents: 100, maxDevices: 500,
+	}
+}
+
+// Run loops until ctx ends or the token is refused; the queue is saved on the way out.
+func (r *Runner) Run(ctx context.Context) error {
+	r.LoadQueue()
+	r.LoadConfig(ctx)
+	r.Reconcile(ctx)
+	tick := time.NewTicker(5 * time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			r.SaveQueue()
+			return nil
+		case <-tick.C:
+			r.Tick(ctx)
+			if r.Stopped {
+				r.SaveQueue()
+				return bw.ErrUnauthorized
+			}
+		}
+	}
+}
+
+// Tick runs whatever is due.
+func (r *Runner) Tick(ctx context.Context) {
+	now := r.Now()
+	switch {
+	case !now.Before(r.nextReconcile):
+		r.Reconcile(ctx)
+	case !now.Before(r.nextPoll):
+		r.Poll(ctx)
+	}
+	if !r.promptAt.IsZero() && !now.Before(r.promptAt) || !now.Before(r.nextBatch) {
+		r.promptAt = time.Time{}
+		r.nextBatch = now.Add(r.batch)
+		r.Flush(ctx)
+	}
+	if !now.Before(r.nextHeartbeat) {
+		r.nextHeartbeat = now.Add(r.heartbeat)
+		r.Heartbeat(ctx)
+	}
+}
+
+// LoadConfig applies the server's config; errors other than a refused token keep the defaults.
+func (r *Runner) LoadConfig(ctx context.Context) {
+	cfg, err := r.BW.Config(ctx)
+	if err != nil {
+		if errors.Is(err, bw.ErrUnauthorized) {
+			r.handle(err, nil)
+		}
+		r.Log.Debug("config not loaded, using defaults", "err", err)
+		return
+	}
+	r.apply(cfg)
+}
+
+func (r *Runner) apply(cfg *bw.Config) {
+	sec := func(v int, def time.Duration) time.Duration {
+		if v >= 30 && v <= 86400 {
+			return time.Duration(v) * time.Second
+		}
+		return def
+	}
+	r.batch = sec(cfg.BatchSeconds, r.batch)
+	r.heartbeat = sec(cfg.HeartbeatSeconds, r.heartbeat)
+	if cfg.MaxEventsPerBatch > 0 {
+		r.maxEvents = cfg.MaxEventsPerBatch
+	}
+	if cfg.MaxDevicesPerChunk > 0 {
+		r.maxDevices = cfg.MaxDevicesPerChunk
+	}
+	if l := len(cfg.MatchSecret); l >= 16 && l <= 64 && cfg.MatchSecret != r.matchSecret {
+		hadDevices := r.matchSecret != "" || len(r.Devices) > 0
+		r.matchSecret = cfg.MatchSecret
+		if hadDevices {
+			r.nextReconcile = r.Now() // keys change: new inventory soon
+		}
+	}
+}
+
+// Reconcile lists the CCU's devices, sends a complete inventory and the current value of every battery device.
+func (r *Runner) Reconcile(ctx context.Context) {
+	if r.Stopped {
+		return
+	}
+	now := r.Now()
+	r.nextPoll = now.Add(PollInterval)
+	// Reconcile sends everything itself; the regular batch and heartbeat follow from here
+	r.nextBatch = now.Add(r.batch)
+	if r.nextHeartbeat.IsZero() {
+		r.nextHeartbeat = now.Add(r.heartbeat)
+	}
+	list, failed, err := r.CCU.ListDevicesPartial(ctx)
+	if err != nil {
+		r.reconcileFailures++
+		r.nextReconcile = now.Add(min(time.Duration(r.reconcileFailures)*time.Minute, 30*time.Minute))
+		r.Log.Warn("CCU not readable", "err", err)
+		return
+	}
+	r.reconcileFailures = 0
+	r.nextReconcile = now.Add(ReconcileInterval)
+
+	if names, err := r.CCU.Names(ctx, r.CCUUser, r.CCUPass); err == nil {
+		r.meta, r.namesUnavailable = names, false
+	} else if !r.namesUnavailable {
+		// Keep the last known names; without access the inventory uses type + short address
+		r.namesUnavailable = true
+		r.Log.Warn("CCU names and rooms not readable (set ccu_user/ccu_password for a read-only CCU user)", "err", err)
+	}
+
+	values, valueFailed := r.readValues(ctx, list)
+	unreachable := map[string]bool{}
+	for _, iface := range append(failed, valueFailed...) {
+		unreachable[iface] = true
+	}
+	devices := map[string]collect.Device{}
+	for _, d := range list {
+		v, ok := values[d.Address+":0"]
+		if !ok || !collect.IsBatteryDevice(d, v) {
+			continue
+		}
+		dev := collect.Build(d, r.meta[d.Address], r.Salt, r.matchSecret)
+		devices[dev.ExternalID] = dev
+	}
+	// An interface that did not answer keeps its devices: missing from this round is not gone from the CCU
+	for id, d := range r.Devices {
+		if _, seen := devices[id]; !seen && unreachable[d.CCU.Interface] {
+			devices[id] = d
+		}
+	}
+	if len(unreachable) > 0 {
+		r.Log.Warn("CCU interface not reachable, inventory sent as partial", "interfaces", len(unreachable))
+	}
+	r.Devices = devices
+	// Partial snapshot: the server must not take devices of an unreachable interface as removed
+	r.partial = len(unreachable) > 0
+	if !r.sendInventory(ctx) {
+		return
+	}
+	for _, d := range r.Devices {
+		if _, ok := values[d.CCU.Address+":0"]; ok {
+			r.enqueue(d, r.read(d, values), false)
+		}
+	}
+	r.Flush(ctx)
+}
+
+// Poll reads the cached values of the known devices and queues what changed.
+func (r *Runner) Poll(ctx context.Context) {
+	r.nextPoll = r.Now().Add(PollInterval)
+	if r.Stopped || len(r.Devices) == 0 {
+		return
+	}
+	list := make([]ccu.Device, 0, len(r.Devices))
+	for _, d := range r.Devices {
+		list = append(list, d.CCU)
+	}
+	values, _ := r.readValues(ctx, list)
+	for _, d := range r.Devices {
+		if _, ok := values[d.CCU.Address+":0"]; !ok {
+			continue // not answered this time: no data, nothing invented
+		}
+		previous, had := r.last[d.ExternalID]
+		reading := r.read(d, values)
+		if r.enqueue(d, reading, true) && reading.LowBattery != nil && *reading.LowBattery &&
+			(!had || previous.LowBattery == nil || !*previous.LowBattery) && r.promptAt.IsZero() {
+			r.promptAt = r.Now().Add(PromptDelay)
+		}
+	}
+}
+
+func (r *Runner) readValues(ctx context.Context, list []ccu.Device) (map[string]map[string]any, []string) {
+	byIface := map[string][]string{}
+	for _, d := range list {
+		byIface[d.Interface] = append(byIface[d.Interface], d.Address+":0")
+		if ch, ok := collect.VoltageChannel[d.Type]; ok {
+			byIface[d.Interface] = append(byIface[d.Interface], d.Address+":"+itoa(ch))
+		}
+	}
+	out := map[string]map[string]any{}
+	var failed []string
+	for iface, channels := range byIface {
+		v, err := r.CCU.Values(ctx, iface, channels)
+		if err != nil {
+			r.Log.Warn("CCU values not readable", "interface", iface, "err", err)
+			failed = append(failed, iface)
+			continue
+		}
+		for k, m := range v {
+			out[k] = m
+		}
+	}
+	return out, failed
+}
+
+func (r *Runner) read(d collect.Device, values map[string]map[string]any) collect.Reading {
+	var voltage map[string]any
+	if ch, ok := collect.VoltageChannel[d.CCU.Type]; ok {
+		voltage = values[d.CCU.Address+":"+itoa(ch)]
+	}
+	return collect.Read(values[d.CCU.Address+":0"], voltage)
+}
+
+func (r *Runner) enqueue(d collect.Device, reading collect.Reading, collapse bool) bool {
+	if previous, ok := r.last[d.ExternalID]; collapse && ok && reading.Same(&previous) {
+		return false
+	}
+	if !reading.HasValue() && reading.Available {
+		return false
+	}
+	r.last[d.ExternalID] = reading
+	r.Queue = append(r.Queue, bw.Event{
+		EventID:    d.ExternalID + "-" + randomHex(8),
+		ExternalID: d.ExternalID,
+		SlotKey:    "main",
+		ObservedAt: r.Now().UTC().Format(time.RFC3339),
+		Battery:    bw.Battery{Voltage: reading.Voltage, LowBattery: reading.LowBattery},
+		Available:  reading.Available,
+	})
+	r.prune()
+	return true
+}
+
+func (r *Runner) prune() {
+	cutoff := r.Now().Add(-QueueMaxAge)
+	kept := r.Queue[:0:0]
+	for _, e := range r.Queue {
+		if t, err := time.Parse(time.RFC3339, e.ObservedAt); err == nil && t.Before(cutoff) {
+			continue
+		}
+		kept = append(kept, e)
+	}
+	if len(kept) > QueueMaxEvents {
+		kept = kept[len(kept)-QueueMaxEvents:]
+	}
+	r.Dropped += int64(len(r.Queue) - len(kept))
+	r.Queue = kept
+}
+
+func (r *Runner) sendInventory(ctx context.Context) bool {
+	if !r.maySend() {
+		return false
+	}
+	devices := make([]bw.InventoryDevice, 0, len(r.Devices))
+	for _, d := range r.Devices {
+		devices = append(devices, d.Inventory())
+	}
+	snapshot := randomHex(16)
+	chunks := int(math.Max(1, math.Ceil(float64(len(devices))/float64(r.maxDevices))))
+	for i := 0; i < chunks; i++ {
+		part := devices[min(i*r.maxDevices, len(devices)):min((i+1)*r.maxDevices, len(devices))]
+		if err := r.BW.Inventory(ctx, snapshot, i, i == chunks-1 && !r.partial, part); err != nil {
+			r.handle(err, nil)
+			return false
+		}
+	}
+	r.succeeded()
+	return true
+}
+
+// Flush sends queued events in batches and keeps them when a retry makes sense.
+func (r *Runner) Flush(ctx context.Context) {
+	for len(r.Queue) > 0 && r.maySend() {
+		batch := r.Queue[:min(r.maxEvents, len(r.Queue))]
+		result, err := r.BW.Telemetry(ctx, batch)
+		if err != nil {
+			r.handle(err, batch)
+			break
+		}
+		r.succeeded()
+		r.Queue = r.Queue[len(batch):]
+		if result.Rejected > 0 {
+			r.Log.Warn("BatteryWatch rejected events", "rejected", result.Rejected, "of", len(batch))
+		}
+	}
+	r.SaveQueue()
+}
+
+func (r *Runner) Heartbeat(ctx context.Context) {
+	if !r.maySend() {
+		return
+	}
+	cfg, err := r.BW.Heartbeat(ctx, len(r.Queue), r.Dropped)
+	if err != nil {
+		r.handle(err, nil)
+		return
+	}
+	r.succeeded()
+	r.apply(cfg)
+	r.SaveQueue()
+}
+
+func (r *Runner) maySend() bool { return !r.Stopped && !r.Now().Before(r.notBefore) }
+
+func (r *Runner) succeeded() {
+	r.backoff, r.notBefore, r.LastSuccess, r.LastError = 0, time.Time{}, r.Now(), ""
+}
+
+func (r *Runner) handle(err error, batch []bw.Event) {
+	r.LastError = err.Error()
+	var limited *bw.RateLimited
+	switch {
+	case errors.Is(err, bw.ErrUnauthorized):
+		r.Log.Error("BatteryWatch refused the connector token; pair again with a new code")
+		r.Stopped = true
+	case errors.Is(err, bw.ErrRejected):
+		if batch != nil {
+			r.Log.Error("BatteryWatch rejected a batch; dropped", "events", len(batch), "err", err)
+			r.Queue = r.Queue[len(batch):]
+			r.Dropped += int64(len(batch))
+		}
+	case errors.As(err, &limited):
+		r.notBefore = r.Now().Add(limited.RetryAfter)
+	default:
+		r.backoff++
+		delay := min(BackoffMax, BackoffMin*time.Duration(1<<min(r.backoff-1, 10)))
+		r.notBefore = r.Now().Add(r.Interval(delay))
+		r.Log.Debug("BatteryWatch not reachable", "err", err, "retry_in", delay)
+	}
+}
+
+type stored struct {
+	Queue   []bw.Event `json:"queue"`
+	Dropped int64      `json:"dropped_events"`
+}
+
+func (r *Runner) queuePath() string { return filepath.Join(r.DataDir, "queue.json") }
+
+func (r *Runner) LoadQueue() {
+	data, err := os.ReadFile(r.queuePath())
+	if err != nil {
+		return
+	}
+	var s stored
+	if json.Unmarshal(data, &s) == nil {
+		r.Queue, r.Dropped = s.Queue, s.Dropped
+		r.prune()
+	}
+}
+
+// SaveQueue stores the queue and the status the settings page shows (counts and times only).
+func (r *Runner) SaveQueue() {
+	withKey := 0
+	for _, d := range r.Devices {
+		if d.MatchKey != "" {
+			withKey++
+		}
+	}
+	webui.WriteStatus(r.DataDir, webui.Status{Devices: len(r.Devices), WithMatchKey: withKey, QueueLength: len(r.Queue),
+		DroppedEvents: r.Dropped, Stopped: r.Stopped, NamesAvailable: !r.namesUnavailable, LastSuccess: r.LastSuccess,
+		LastError: r.LastError, UpdatedAt: r.Now()})
+	r.saveQueue()
+}
+
+func (r *Runner) saveQueue() {
+	data, _ := json.Marshal(stored{Queue: r.Queue, Dropped: r.Dropped})
+	if err := os.MkdirAll(r.DataDir, 0o700); err != nil {
+		return
+	}
+	tmp := r.queuePath() + ".tmp"
+	if os.WriteFile(tmp, data, 0o600) == nil {
+		_ = os.Rename(tmp, r.queuePath())
+	}
+}
+
+// Status for the add-on's info output: counts only, never names, addresses or the token.
+func (r *Runner) Status() map[string]any {
+	withKey := 0
+	for _, d := range r.Devices {
+		if d.MatchKey != "" {
+			withKey++
+		}
+	}
+	return map[string]any{"devices": len(r.Devices), "devices_with_match_key": withKey, "queue_length": len(r.Queue),
+		"dropped_events": r.Dropped, "stopped": r.Stopped, "last_error": r.LastError, "names_available": !r.namesUnavailable}
+}
+
+func randomHex(n int) string {
+	b := make([]byte, n)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+func itoa(i int) string { return strconv.Itoa(i) }

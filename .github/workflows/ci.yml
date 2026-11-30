@@ -1,0 +1,29 @@
+name: CI
+
+# Runs in the public repository Resolved-IT/ccu-batterywatch (published from the monorepo folder connectors/ccu).
+# In the monorepo itself the root CI job "ccu-connector" runs the same checks.
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    container:
+      image: golang:1.24
+    steps:
+      - uses: actions/checkout@v5
+      - run: test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
+      - run: go vet ./...
+      - run: go test -race ./...
+      - run: ./build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: addon
+          path: dist/batterywatch-ccu-*.tar.gz
