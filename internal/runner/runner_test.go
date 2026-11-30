@@ -387,3 +387,35 @@ func TestSchemaCopiesMatchTheMonorepo(t *testing.T) {
 		}
 	}
 }
+
+// Right after a CCU restart the interface lists a device but has no cached values for it yet. That is unknown, not
+// "no battery": the inventory goes out as partial (the server removes nothing) and the next full sync comes soon.
+func TestDeviceWithoutCachedValuesIsNotDroppedAndRetriedSoon(t *testing.T) {
+	s := newSetup(t)
+	ctx := context.Background()
+	s.r.LoadConfig(ctx)
+	s.r.Reconcile(ctx)
+
+	s.ccu.mu.Lock()
+	saved := s.ccu.values[window+":0"]
+	delete(s.ccu.values, window+":0")
+	s.ccu.mu.Unlock()
+	s.advance(ReconcileInterval)
+	s.r.Reconcile(ctx)
+	inv := s.server.inventories[1]
+	if inv["final"] != false || len(inv["devices"].([]any)) != 2 {
+		t.Fatalf("partial inventory with the known window contact expected: %v", inv)
+	}
+	if got := s.r.nextReconcile.Sub(s.now); got != RetryMissingAfter {
+		t.Fatalf("next sync in %v", got)
+	}
+
+	s.ccu.mu.Lock()
+	s.ccu.values[window+":0"] = saved
+	s.ccu.mu.Unlock()
+	s.advance(RetryMissingAfter)
+	s.r.Reconcile(ctx)
+	if inv := s.server.inventories[2]; inv["final"] != true || len(inv["devices"].([]any)) != 2 {
+		t.Fatalf("complete inventory again: %v", inv)
+	}
+}

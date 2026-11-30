@@ -27,6 +27,9 @@ import (
 const (
 	PollInterval      = 2 * time.Minute
 	ReconcileInterval = 6 * time.Hour
+	// RetryMissingAfter: next full sync when some listed devices had no cached values yet (e.g. right after a CCU
+	// restart, before battery devices that report rarely, like smoke alarms, have sent anything)
+	RetryMissingAfter = 10 * time.Minute
 	PromptDelay       = 30 * time.Second
 	QueueMaxEvents    = 5000
 	QueueMaxAge       = 7 * 24 * time.Hour
@@ -197,8 +200,17 @@ func (r *Runner) Reconcile(ctx context.Context) {
 		unreachable[iface] = true
 	}
 	devices := map[string]collect.Device{}
+	missing := 0
 	for _, d := range list {
 		v, ok := values[d.Address+":0"]
+		if !ok && !unreachable[d.Interface] {
+			// Listed, but the interface has no cached values for it yet: unknown, not "no battery"
+			missing++
+			if known, had := r.byAddress(d.Address); had {
+				devices[known.ExternalID] = known
+			}
+			continue
+		}
 		if !ok || !collect.IsBatteryDevice(d, v) {
 			continue
 		}
@@ -214,9 +226,14 @@ func (r *Runner) Reconcile(ctx context.Context) {
 	if len(unreachable) > 0 {
 		r.Log.Warn("CCU interface not reachable, inventory sent as partial", "interfaces", len(unreachable))
 	}
+	if missing > 0 {
+		r.Log.Info("CCU has no cached values for some devices yet, inventory sent as partial", "devices", missing)
+		r.nextReconcile = now.Add(RetryMissingAfter)
+	}
 	r.Devices = devices
-	// Partial snapshot: the server must not take devices of an unreachable interface as removed
-	r.partial = len(unreachable) > 0
+	// Partial snapshot: the server must not take devices of an unreachable interface, or devices without values yet,
+	// as removed
+	r.partial = len(unreachable) > 0 || missing > 0
 	if !r.sendInventory(ctx) {
 		return
 	}
@@ -226,6 +243,16 @@ func (r *Runner) Reconcile(ctx context.Context) {
 		}
 	}
 	r.Flush(ctx)
+}
+
+// byAddress finds a known device by its CCU address (the external id is a salted pseudonym).
+func (r *Runner) byAddress(address string) (collect.Device, bool) {
+	for _, d := range r.Devices {
+		if d.CCU.Address == address {
+			return d, true
+		}
+	}
+	return collect.Device{}, false
 }
 
 // Poll reads the cached values of the known devices and queues what changed.
