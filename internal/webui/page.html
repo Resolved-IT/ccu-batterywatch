@@ -94,6 +94,7 @@ form:has(input[name=confirm]:not(:checked)) button.danger { opacity:.45; cursor:
     <h2 id="status">{{t .T "statusTitle"}}</h2>
     {{if not .Paired}}<span class="badge off">{{t .T "badgeNotPaired"}}</span>
     {{else if and .Status .Status.Stopped}}<span class="badge error">{{t .T "badgeRefused"}}</span>
+    {{else if .Silent}}<span class="badge error">{{t .T "badgeSilent"}}</span>
     {{else}}<span class="badge ok">{{t .T "badgePaired"}}</span>{{end}}
   </div>
   {{if not .Paired}}<p>{{t .T "notPaired"}}</p>
@@ -101,6 +102,10 @@ form:has(input[name=confirm]:not(:checked)) button.danger { opacity:.45; cursor:
     <p>{{t .T "pairedWithLabel"}} <a href="{{.Server}}" target="_blank" rel="noopener noreferrer">{{.Server}}<svg class="ext" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg><span class="sr-only"> {{t $.T "newTab"}}</span></a></p>
     {{with .Status}}
       {{if .Stopped}}<p class="note error" role="alert">{{t $.T "stopped"}}</p>{{end}}
+      {{if $.Silent}}<div class="note error" role="alert">
+        <p>{{t $.T "silent"}}</p>
+        <form method="post"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="action" value="restart"><button class="small" type="submit">{{t $.T "restartService"}}</button></form>
+      </div>{{end}}
       <dl>
         <dt>{{t $.T "devices"}}</dt><dd>{{.Devices}}</dd>
         <dt>{{t $.T "withKey"}}</dt><dd>{{.WithMatchKey}}</dd>

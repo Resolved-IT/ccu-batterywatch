@@ -271,3 +271,26 @@ func TestStatusIsShownAndEnglishWorks(t *testing.T) {
 		t.Fatal("security headers")
 	}
 }
+
+// A service that stopped writing its status (e.g. not started again after an update) is shown as not running, and
+// the page can restart it.
+func TestSilentServiceIsShownAndCanBeRestarted(t *testing.T) {
+	e := newEnv(t)
+	cfg, _ := config.Load(e.h.ConfigPath)
+	cfg.Token, cfg.ServerURL = "bwc_x", ""
+	_ = cfg.Save(e.h.ConfigPath)
+	WriteStatus(e.h.DataDir, Status{Devices: 9, LastSuccess: time.Now().Add(-time.Hour), UpdatedAt: time.Now().Add(-45 * time.Minute)})
+	_, html := e.do(t, "GET", "/x/index.cgi", nil, "sess1")
+	if !strings.Contains(html, "Dienst läuft nicht") || !strings.Contains(html, `value="restart"`) {
+		t.Fatalf("silent service not shown:\n%s", html)
+	}
+	_, html = e.do(t, "POST", "/x/index.cgi", url.Values{"action": {"restart"}, "csrf": {csrf(t, html)}}, "sess1")
+	if e.restarts != 1 || !strings.Contains(html, "Dienst neu gestartet") {
+		t.Fatalf("restart %d\n%s", e.restarts, html)
+	}
+
+	WriteStatus(e.h.DataDir, Status{Devices: 9, UpdatedAt: time.Now()})
+	if _, html = e.do(t, "GET", "/x/index.cgi", nil, "sess1"); strings.Contains(html, "Dienst läuft nicht") {
+		t.Fatal("fresh status shown as silent")
+	}
+}

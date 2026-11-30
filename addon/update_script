@@ -1,6 +1,7 @@
 #!/bin/sh
 # Installs or updates the BatteryWatch add-on on a CCU3 or OpenCCU. The CCU runs this from the unpacked archive
-# ($1 = platform, e.g. CCU3 or HM-RASPBERRYMATIC) and restarts afterwards; the rc.d script then starts the service.
+# ($1 = platform, e.g. CCU3 or HM-RASPBERRYMATIC). Not every firmware restarts after an add-on install (OpenCCU
+# often does not), so the service is started here as well; after a restart the rc.d script starts it again.
 # A config.json (token, salt) from an earlier version is kept.
 ADDON=batterywatch
 ADDON_DIR=/usr/local/addons/$ADDON
@@ -32,4 +33,6 @@ cp -f register.tcl "$ADDON_DIR/register.tcl"
 tclsh "$ADDON_DIR/register.tcl" add
 chmod 755 "$RCD_DIR/$ADDON"
 sync
+# Start right away (an update stopped the old version above); the pid file prevents a second instance
+"$RCD_DIR/$ADDON" start >/dev/null 2>&1 || true
 exit 0

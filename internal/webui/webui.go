@@ -69,7 +69,12 @@ type view struct {
 	PasswordSet bool
 	Status      *Status
 	Version     string
+	// Silent: paired, but the service has not written its status for StaleAfter (not running or hanging)
+	Silent bool
 }
+
+// StaleAfter: the service writes its status at least with every heartbeat (15 minutes)
+const StaleAfter = 30 * time.Minute
 
 // Status is what the service writes to data/status.json: counts and times only.
 type Status struct {
@@ -153,6 +158,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	v.Custom = v.Server != config.ProductionURL
 	v.CCUUser, v.PasswordSet = cfg.CCUUser, cfg.CCUPassword != ""
 	v.Status = h.status()
+	v.Silent = v.Paired && v.Status != nil && !v.Status.Stopped && h.Now().Sub(v.Status.UpdatedAt) > StaleAfter
 	h.render(w, v, http.StatusOK)
 }
 
@@ -185,6 +191,11 @@ func (h *Handler) act(ctx context.Context, action string, r *http.Request, sid s
 		}
 		cfg.Token, cfg.ConnectorID = res.Token, res.ConnectorID
 		return h.save(cfg, t["paired"], t)
+	case "restart":
+		if h.Restart == nil || h.Restart() != nil {
+			return "", t["restartFailed"]
+		}
+		return t["restarted"], ""
 	case "unpair":
 		if r.PostForm.Get("confirm") == "" {
 			return "", t["unpairNotConfirmed"]

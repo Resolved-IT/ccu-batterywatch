@@ -76,6 +76,10 @@ var de = map[string]string{
 	"linksLabel":         "Links",
 	"newTab":             "(öffnet in neuem Tab)",
 	"ccuUserTip":         "Tipp: einen eigenen Benutzer mit Gastrechten anlegen (Einstellungen → Benutzerverwaltung); der Admin-Benutzer funktioniert hier oft nicht.",
+	"silent":             "Der Dienst hat sich seit über 30 Minuten nicht gemeldet und sendet wohl nichts (z. B. nach einem Update ohne Neustart der Zentrale).",
+	"restartService":     "Dienst neu starten",
+	"restarted":          "Dienst neu gestartet. Der Status aktualisiert sich in etwa einer Minute.",
+	"badgeSilent":        "Dienst läuft nicht",
 }
 
 var en = map[string]string{
@@ -154,4 +158,8 @@ var en = map[string]string{
 	"linksLabel":         "Links",
 	"newTab":             "(opens in a new tab)",
 	"ccuUserTip":         "Tip: create a separate user with guest rights (Settings → User management); the Admin user often does not work here.",
+	"silent":             "The service has not reported for more than 30 minutes and is probably not sending (e.g. after an update without a CCU restart).",
+	"restartService":     "Restart service",
+	"restarted":          "Service restarted. The status updates in about a minute.",
+	"badgeSilent":        "Service not running",
 }
