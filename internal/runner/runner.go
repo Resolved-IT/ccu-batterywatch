@@ -15,6 +15,7 @@ import (
 	mrand "math/rand/v2"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"time"
 
@@ -56,7 +57,10 @@ type Runner struct {
 	Dropped int64
 	Stopped bool
 
-	matchSecret       string
+	matchSecret string
+	// known: addresses of devices seen as battery devices at least once (data/known.json, stays on the CCU).
+	// A cache that lacks the low-battery flag for a moment does not turn them into mains devices.
+	known             map[string]bool
 	batch             time.Duration
 	heartbeat         time.Duration
 	maxEvents         int
@@ -201,19 +205,26 @@ func (r *Runner) Reconcile(ctx context.Context) {
 	}
 	devices := map[string]collect.Device{}
 	missing := 0
+	r.loadKnown()
 	for _, d := range list {
 		v, ok := values[d.Address+":0"]
-		if !ok && !unreachable[d.Interface] {
-			// Listed, but the interface has no cached values for it yet: unknown, not "no battery"
+		battery := ok && collect.IsBatteryDevice(d, v)
+		if !battery && !unreachable[d.Interface] && (!ok || r.known[d.Address]) {
+			// No cached values yet, or a known battery device whose cache lacks the low-battery flag right now:
+			// unknown, not "no battery". Known devices stay; the next full sync comes soon.
 			missing++
-			if known, had := r.byAddress(d.Address); had {
-				devices[known.ExternalID] = known
+			if prev, had := r.byAddress(d.Address); had {
+				devices[prev.ExternalID] = prev
+			} else if r.known[d.Address] {
+				dev := collect.Build(d, r.meta[d.Address], r.Salt, r.matchSecret)
+				devices[dev.ExternalID] = dev
 			}
 			continue
 		}
-		if !ok || !collect.IsBatteryDevice(d, v) {
+		if !battery {
 			continue
 		}
+		r.known[d.Address] = true
 		dev := collect.Build(d, r.meta[d.Address], r.Salt, r.matchSecret)
 		devices[dev.ExternalID] = dev
 	}
@@ -231,6 +242,7 @@ func (r *Runner) Reconcile(ctx context.Context) {
 		r.nextReconcile = now.Add(RetryMissingAfter)
 	}
 	r.Devices = devices
+	r.saveKnown()
 	// Partial snapshot: the server must not take devices of an unreachable interface, or devices without values yet,
 	// as removed
 	r.partial = len(unreachable) > 0 || missing > 0
@@ -243,6 +255,39 @@ func (r *Runner) Reconcile(ctx context.Context) {
 		}
 	}
 	r.Flush(ctx)
+}
+
+func (r *Runner) knownPath() string { return filepath.Join(r.DataDir, "known.json") }
+
+func (r *Runner) loadKnown() {
+	if r.known != nil {
+		return
+	}
+	r.known = map[string]bool{}
+	if data, err := os.ReadFile(r.knownPath()); err == nil {
+		var list []string
+		if json.Unmarshal(data, &list) == nil {
+			for _, a := range list {
+				r.known[a] = true
+			}
+		}
+	}
+}
+
+func (r *Runner) saveKnown() {
+	list := make([]string, 0, len(r.known))
+	for a := range r.known {
+		list = append(list, a)
+	}
+	sort.Strings(list)
+	data, _ := json.Marshal(list)
+	if err := os.MkdirAll(r.DataDir, 0o700); err != nil {
+		return
+	}
+	tmp := r.knownPath() + ".tmp"
+	if os.WriteFile(tmp, data, 0o600) == nil {
+		_ = os.Rename(tmp, r.knownPath())
+	}
 }
 
 // byAddress finds a known device by its CCU address (the external id is a salted pseudonym).

@@ -419,3 +419,25 @@ func TestDeviceWithoutCachedValuesIsNotDroppedAndRetriedSoon(t *testing.T) {
 		t.Fatalf("complete inventory again: %v", inv)
 	}
 }
+
+// A smoke alarm whose cached maintenance values lack the low-battery flag for a moment is still a battery device once
+// it has been seen as one, also after a restart of the service (known.json in the data directory).
+func TestKnownBatteryDeviceStaysWhenTheFlagIsMissingAfterARestart(t *testing.T) {
+	s := newSetup(t)
+	ctx := context.Background()
+	s.r.LoadConfig(ctx)
+	s.r.Reconcile(ctx)
+
+	// New runner on the same data directory = service restart; the cache now lacks LOW_BAT of the window contact
+	s.ccu.mu.Lock()
+	delete(s.ccu.values[window+":0"], "LOW_BAT")
+	s.ccu.mu.Unlock()
+	r2 := New(s.r.CCU, s.r.BW, "salt", s.r.DataDir, s.r.Log)
+	r2.CCUUser, r2.Now, r2.Interval = "guest", s.r.Now, s.r.Interval
+	r2.LoadConfig(ctx)
+	r2.Reconcile(ctx)
+	inv := s.server.inventories[len(s.server.inventories)-1]
+	if inv["final"] != false || len(inv["devices"].([]any)) != 2 {
+		t.Fatalf("known window contact must stay, inventory partial: %v", inv)
+	}
+}
