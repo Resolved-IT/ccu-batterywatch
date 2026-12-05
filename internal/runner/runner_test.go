@@ -38,6 +38,8 @@ type fakeCCU struct {
 	mu      sync.Mutex
 	values  map[string]map[string]string // channel → param → XML value
 	methods []string
+	// dutyCycle of the BidCos interface (listBidcosInterfaces)
+	dutyCycle int
 }
 
 func (f *fakeCCU) set(channel, param, xmlValue string) {
@@ -64,6 +66,8 @@ func (f *fakeCCU) xmlrpc(devices string) http.HandlerFunc {
 		switch method {
 		case "listDevices":
 			out = "<array><data>" + devices + "</data></array>"
+		case "listBidcosInterfaces":
+			out = fmt.Sprintf(`<array><data><value><struct><member><name>ADDRESS</name><value>TST9999999</value></member><member><name>CONNECTED</name><value><boolean>1</boolean></value></member><member><name>DUTY_CYCLE</name><value><i4>%d</i4></value></member></struct></value></data></array>`, f.dutyCycle)
 		case "system.multicall":
 			var b strings.Builder
 			for _, m := range channelRe.FindAllStringSubmatch(string(body), -1) {
@@ -113,9 +117,13 @@ type fakeServer struct {
 	telemetry   []map[string]any
 	status      int
 	raw         []string
+	// service messages: what the config says, whether the endpoint answers 409 service_messages_disabled
+	svcOn    bool
+	svc409   bool
+	services []map[string]any
 }
 
-func (s *fakeServer) handler(t *testing.T, inventory, telemetry *jsonschema.Schema) http.HandlerFunc {
+func (s *fakeServer) handler(t *testing.T, inventory, telemetry, services *jsonschema.Schema) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -135,7 +143,18 @@ func (s *fakeServer) handler(t *testing.T, inventory, telemetry *jsonschema.Sche
 		inst, _ := jsonschema.UnmarshalJSON(strings.NewReader(string(body)))
 		switch r.URL.Path {
 		case "/connector/v1/config", "/connector/v1/heartbeat":
-			_, _ = w.Write([]byte(`{"schema_version":1,"heartbeat_seconds":900,"batch_seconds":300,"max_events_per_batch":100,"max_devices_per_chunk":500,"match_secret":"test-secret-of-the-household"}`))
+			_, _ = fmt.Fprintf(w, `{"schema_version":1,"heartbeat_seconds":900,"batch_seconds":300,"max_events_per_batch":100,"max_devices_per_chunk":500,"match_secret":"test-secret-of-the-household","service_messages":%v}`, s.svcOn)
+		case "/connector/v1/service-messages":
+			if err := services.Validate(inst); err != nil {
+				t.Errorf("service messages violate schema: %v", err)
+			}
+			if s.svc409 {
+				w.WriteHeader(409)
+				_, _ = w.Write([]byte(`{"code":"service_messages_disabled"}`))
+				return
+			}
+			s.services = append(s.services, m)
+			w.WriteHeader(204)
 		case "/connector/v1/inventory":
 			if err := inventory.Validate(inst); err != nil {
 				t.Errorf("inventory violates schema: %v", err)
@@ -187,7 +206,7 @@ func newSetup(t *testing.T) *setup {
 	bidcos := httptest.NewServer(f.xmlrpc(device("HM-CC-RT-DN", thermostat) + device("HM-LC-RGBW-WM", dimmer)))
 	web := httptest.NewServer(http.HandlerFunc(f.jsonrpc))
 	s := &fakeServer{}
-	srv := httptest.NewServer(s.handler(t, schema(t, "inventory"), schema(t, "telemetry")))
+	srv := httptest.NewServer(s.handler(t, schema(t, "inventory"), schema(t, "telemetry"), schema(t, "service-messages")))
 	t.Cleanup(func() { hmip.Close(); bidcos.Close(); web.Close(); srv.Close() })
 
 	c := ccu.New("127.0.0.1")
@@ -255,7 +274,7 @@ func TestFirstSyncSendsInventoryAndValues(t *testing.T) {
 			}
 		}
 	}
-	allowed := map[string]bool{"listDevices": true, "system.multicall": true, "Session.login": true, "Device.listAllDetail": true, "Room.getAll": true, "Session.logout": true}
+	allowed := map[string]bool{"listBidcosInterfaces": true, "listDevices": true, "system.multicall": true, "Session.login": true, "Device.listAllDetail": true, "Room.getAll": true, "Session.logout": true}
 	for _, m := range s.ccu.methods {
 		if !allowed[m] {
 			t.Fatalf("CCU method %s", m)
@@ -375,7 +394,7 @@ func TestUnreachableInterfaceKeepsItsDevicesAndSendsAPartialInventory(t *testing
 // The protocol schemas in testdata are a copy for the public repository; inside the monorepo they must match the
 // source of truth in docs/integrations/schemas (skipped where that folder does not exist).
 func TestSchemaCopiesMatchTheMonorepo(t *testing.T) {
-	for _, name := range []string{"inventory", "telemetry"} {
+	for _, name := range []string{"inventory", "telemetry", "service-messages"} {
 		source := filepath.Join("..", "..", "..", "..", "docs", "integrations", "schemas", name+"-v1.schema.json")
 		want, err := os.ReadFile(source)
 		if err != nil {
@@ -439,5 +458,177 @@ func TestKnownBatteryDeviceStaysWhenTheFlagIsMissingAfterARestart(t *testing.T) 
 	inv := s.server.inventories[len(s.server.inventories)-1]
 	if inv["final"] != false || len(inv["devices"].([]any)) != 2 {
 		t.Fatalf("known window contact must stay, inventory partial: %v", inv)
+	}
+}
+
+func (s *setup) lastServices(t *testing.T) []map[string]any {
+	t.Helper()
+	if len(s.server.services) == 0 {
+		t.Fatal("no service messages sent")
+	}
+	out := []map[string]any{}
+	for _, m := range s.server.services[len(s.server.services)-1]["messages"].([]any) {
+		out = append(out, m.(map[string]any))
+	}
+	return out
+}
+
+// D28: with service messages on, the maintenance channel of every device (also mains devices) and the BidCos duty
+// cycle become the complete list, sent when it changes and with every heartbeat; addresses never leave the CCU.
+func TestServiceMessagesSentOnChangeAndWithHeartbeat(t *testing.T) {
+	s := newSetup(t)
+	s.server.svcOn = true
+	ctx := context.Background()
+	s.r.LoadConfig(ctx)
+	s.r.Reconcile(ctx)
+	if len(s.server.services) != 1 || len(s.lastServices(t)) != 0 {
+		t.Fatalf("first (empty) list expected: %v", s.server.services)
+	}
+
+	s.advance(PollInterval)
+	s.r.Poll(ctx)
+	if len(s.server.services) != 1 {
+		t.Fatal("unchanged list sent again")
+	}
+
+	s.ccu.set(plug+":0", "UNREACH", "<boolean>1</boolean>")
+	s.advance(PollInterval)
+	s.r.Poll(ctx)
+	got := s.lastServices(t)
+	if len(got) != 1 || got[0]["code"] != "unreachable" || got[0]["external_id"] != collect.ExternalID("salt", "HmIP-RF", plug) ||
+		got[0]["model"] != "HmIP-PSM" || got[0]["name"] != nil {
+		t.Fatalf("mains plug unreachable expected: %v", got)
+	}
+
+	s.ccu.set(dimmer+":0", "CONFIG_PENDING", "<boolean>1</boolean>")
+	s.ccu.set(window+":0", "ERROR_CODE", "<i4>3</i4>")
+	s.ccu.mu.Lock()
+	s.ccu.dutyCycle = 99
+	s.ccu.mu.Unlock()
+	s.advance(PollInterval)
+	s.r.Poll(ctx)
+	codes := map[string]string{}
+	for _, m := range s.lastServices(t) {
+		codes[m["external_id"].(string)] += m["code"].(string)
+	}
+	byAddress := func(iface, a string) string { return codes[collect.ExternalID("salt", iface, a)] }
+	if len(codes) != 4 || codes["hub"] != "duty_cycle" || byAddress("BidCos-RF", dimmer) != "config_pending" ||
+		byAddress("HmIP-RF", window) != "error" || byAddress("HmIP-RF", plug) != "unreachable" {
+		t.Fatalf("codes %v", codes)
+	}
+	for _, m := range s.lastServices(t) {
+		if m["external_id"] == collect.ExternalID("salt", "HmIP-RF", window) && (m["name"] != "Fenster Küche" || m["room"] != "Küche" || m["detail"] != "ERROR_CODE") {
+			t.Fatalf("window message %v", m)
+		}
+	}
+
+	sent := len(s.server.services)
+	s.r.Heartbeat(ctx)
+	if len(s.server.services) != sent+1 || len(s.lastServices(t)) != 4 {
+		t.Fatalf("heartbeat must send the list: %d", len(s.server.services))
+	}
+	if s.r.Status()["service_messages"] != 4 {
+		t.Fatalf("status %v", s.r.Status())
+	}
+
+	for _, raw := range s.server.raw {
+		for _, a := range []string{window, thermostat, plug, dimmer, "TST9999999"} {
+			if strings.Contains(raw, a) {
+				t.Fatalf("address %s sent: %s", a, raw)
+			}
+		}
+	}
+}
+
+func TestServiceMessagesNotSentWhenSwitchedOff(t *testing.T) {
+	s := newSetup(t)
+	ctx := context.Background()
+	s.r.LoadConfig(ctx)
+	s.r.Reconcile(ctx)
+	s.ccu.set(plug+":0", "UNREACH", "<boolean>1</boolean>")
+	s.advance(PollInterval)
+	s.r.Poll(ctx)
+	s.r.Heartbeat(ctx)
+	if len(s.server.services) != 0 || s.r.Status()["service_messages"] != 0 {
+		t.Fatalf("sent while off: %v", s.server.services)
+	}
+	for _, m := range s.ccu.methods {
+		if m == "listBidcosInterfaces" {
+			t.Fatal("duty cycle read while off")
+		}
+	}
+
+	// Switched on in the app: the next heartbeat brings the config, the next poll reads all devices and sends
+	s.server.svcOn = true
+	s.advance(time.Minute)
+	s.r.Heartbeat(ctx)
+	if len(s.server.services) != 0 {
+		t.Fatal("list sent before all devices were read again")
+	}
+	s.r.Tick(ctx)
+	if got := s.lastServices(t); len(got) != 1 || got[0]["code"] != "unreachable" {
+		t.Fatalf("%v", got)
+	}
+}
+
+func TestServiceMessagesDisabledAnswerStopsUntilConfigSaysTrue(t *testing.T) {
+	s := newSetup(t)
+	s.server.svcOn, s.server.svc409 = true, true
+	ctx := context.Background()
+	s.r.LoadConfig(ctx)
+	s.r.Reconcile(ctx)
+	attempts := func() int { return len(s.server.raw) }
+	if s.r.serviceMessages {
+		t.Fatal("409 service_messages_disabled must switch sending off")
+	}
+	before := attempts()
+	s.ccu.set(plug+":0", "UNREACH", "<boolean>1</boolean>")
+	s.advance(PollInterval)
+	s.r.Poll(ctx)
+	if attempts() != before || s.r.LastError != "" {
+		t.Fatalf("sent after 409 (%d → %d) or error shown: %q", before, attempts(), s.r.LastError)
+	}
+
+	s.server.svc409 = false
+	s.advance(time.Minute)
+	s.r.Heartbeat(ctx) // config still says true
+	s.r.Tick(ctx)
+	if got := s.lastServices(t); len(got) != 1 {
+		t.Fatalf("%v", got)
+	}
+}
+
+// An interface that does not answer, or a device without cached values, keeps its messages: no data is not "fixed".
+func TestServiceMessagesKeptWhileAnInterfaceIsDown(t *testing.T) {
+	s := newSetup(t)
+	s.server.svcOn = true
+	ctx := context.Background()
+	s.r.LoadConfig(ctx)
+	s.ccu.set(plug+":0", "UNREACH", "<boolean>1</boolean>")
+	s.r.Reconcile(ctx)
+	if len(s.lastServices(t)) != 1 {
+		t.Fatal("plug message expected")
+	}
+	sent := len(s.server.services)
+
+	hmipPort := s.r.CCU.Ports["HmIP-RF"]
+	s.r.CCU.Ports["HmIP-RF"] = 1
+	s.advance(ReconcileInterval)
+	s.r.Reconcile(ctx)
+	s.advance(PollInterval)
+	s.r.Poll(ctx)
+	if len(s.server.services) != sent {
+		t.Fatalf("list changed while HmIP-RF was down: %v", s.lastServices(t))
+	}
+
+	s.r.CCU.Ports["HmIP-RF"] = hmipPort
+	s.ccu.mu.Lock()
+	delete(s.ccu.values, plug+":0")
+	s.ccu.mu.Unlock()
+	s.advance(PollInterval)
+	s.r.Poll(ctx)
+	s.r.Heartbeat(ctx)
+	if got := s.lastServices(t); len(got) != 1 || got[0]["code"] != "unreachable" {
+		t.Fatalf("%v", got)
 	}
 }

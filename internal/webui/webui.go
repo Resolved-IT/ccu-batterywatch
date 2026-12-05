@@ -86,7 +86,10 @@ type Status struct {
 	NamesAvailable bool      `json:"names_available"`
 	LastSuccess    time.Time `json:"last_success"`
 	LastError      string    `json:"last_error"`
-	UpdatedAt      time.Time `json:"updated_at"`
+	// Service messages (D28, Plus): switched on by BatteryWatch, and how many the hub shows right now
+	ServiceMessagesEnabled bool      `json:"service_messages_enabled"`
+	ServiceMessages        int       `json:"service_messages"`
+	UpdatedAt              time.Time `json:"updated_at"`
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {

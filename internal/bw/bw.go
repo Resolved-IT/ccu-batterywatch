@@ -59,6 +59,32 @@ type Config struct {
 	MaxEventsPerBatch  int    `json:"max_events_per_batch"`
 	MaxDevicesPerChunk int    `json:"max_devices_per_chunk"`
 	MatchSecret        string `json:"match_secret"`
+	// ServiceMessages: the household has Plus and wants the hub's service messages (D28)
+	ServiceMessages bool `json:"service_messages"`
+}
+
+// Service message codes of service-messages-v1.
+const (
+	CodeUnreachable   = "unreachable"
+	CodeConfigPending = "config_pending"
+	CodeUpdatePending = "update_pending"
+	CodeSabotage      = "sabotage"
+	CodeDutyCycle     = "duty_cycle"
+	CodeError         = "error"
+)
+
+// MaxServiceMessages per request (service-messages-v1).
+const MaxServiceMessages = 1000
+
+// ServiceMessage is one entry of service-messages-v1; empty strings are left out.
+type ServiceMessage struct {
+	ExternalID string `json:"external_id"`
+	Code       string `json:"code"`
+	Name       string `json:"name,omitempty"`
+	Room       string `json:"room,omitempty"`
+	Model      string `json:"model,omitempty"`
+	Since      string `json:"since,omitempty"`
+	Detail     string `json:"detail,omitempty"`
 }
 
 type PairResult struct {
@@ -84,6 +110,8 @@ var (
 	ErrUnauthorized       = errors.New("connector token refused: pair again")
 	ErrPairingCodeInvalid = errors.New("pairing code is invalid or expired")
 	ErrRejected           = errors.New("request rejected: sending it again would fail again")
+	// ErrServiceMessagesDisabled: 409 service_messages_disabled, the household has no Plus or switched it off
+	ErrServiceMessagesDisabled = errors.New("service messages are switched off for this household")
 )
 
 type RateLimited struct{ RetryAfter time.Duration }
@@ -134,6 +162,15 @@ func (c *Client) Telemetry(ctx context.Context, events []Event) (*TelemetryResul
 	return &out, c.do(ctx, http.MethodPost, "/connector/v1/telemetry", map[string]any{"schema_version": SchemaVersion, "events": events}, &out, true)
 }
 
+// ServiceMessages sends the complete current list of the hub's service messages (service-messages-v1).
+func (c *Client) ServiceMessages(ctx context.Context, observedAt time.Time, messages []ServiceMessage) error {
+	if messages == nil {
+		messages = []ServiceMessage{}
+	}
+	body := map[string]any{"schema_version": SchemaVersion, "observed_at": observedAt.UTC().Format(time.RFC3339), "messages": messages}
+	return c.do(ctx, http.MethodPost, "/connector/v1/service-messages", body, nil, true)
+}
+
 func (c *Client) do(ctx context.Context, method, path string, body, out any, auth bool) error {
 	var reader io.Reader
 	if body != nil {
@@ -170,6 +207,8 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any, aut
 			return ErrUnauthorized
 		case problem.Code == "pairing_code_invalid":
 			return ErrPairingCodeInvalid
+		case resp.StatusCode == 409 && problem.Code == "service_messages_disabled":
+			return ErrServiceMessagesDisabled
 		case resp.StatusCode == 429:
 			seconds, err := strconv.Atoi(resp.Header.Get("Retry-After"))
 			if err != nil || seconds <= 0 {

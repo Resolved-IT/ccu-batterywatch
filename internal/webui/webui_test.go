@@ -294,3 +294,19 @@ func TestSilentServiceIsShownAndCanBeRestarted(t *testing.T) {
 		t.Fatal("fresh status shown as silent")
 	}
 }
+
+// D28: the number of open service messages is shown only while BatteryWatch has them switched on.
+func TestServiceMessagesCountIsShownWhenSwitchedOn(t *testing.T) {
+	e := newEnv(t)
+	cfg, _ := config.Load(e.h.ConfigPath)
+	cfg.Token, cfg.ServerURL = "bwc_x", ""
+	_ = cfg.Save(e.h.ConfigPath)
+	WriteStatus(e.h.DataDir, Status{Devices: 9, UpdatedAt: time.Now()})
+	if _, html := e.do(t, "GET", "/x/index.cgi", nil, "sess1"); strings.Contains(html, "Servicemeldungen") {
+		t.Fatal("count shown while switched off")
+	}
+	WriteStatus(e.h.DataDir, Status{Devices: 9, ServiceMessagesEnabled: true, ServiceMessages: 3, UpdatedAt: time.Now()})
+	if _, html := e.do(t, "GET", "/x/index.cgi", nil, "sess1"); !strings.Contains(html, "<dt>Offene Servicemeldungen</dt><dd>3</dd>") {
+		t.Fatalf("count missing:\n%s", html)
+	}
+}

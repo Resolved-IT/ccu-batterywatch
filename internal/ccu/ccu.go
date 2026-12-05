@@ -1,5 +1,5 @@
 // Package ccu reads a CCU3/OpenCCU strictly read-only: device lists and cached values over the interface processes'
-// XML-RPC (listDevices, getParamset VALUES), names and rooms over the WebUI's JSON-RPC (Session.login,
+// XML-RPC (listDevices, getParamset VALUES, listBidcosInterfaces), names and rooms over the WebUI's JSON-RPC (Session.login,
 // Device.listAllDetail, Room.getAll, Session.logout). It never calls setValue, putParamset, programs or scripts:
 // the only methods it can send are listed in readMethods.
 package ccu
@@ -30,7 +30,7 @@ var Interfaces = []Interface{{"HmIP-RF", 2010}, {"BidCos-RF", 2001}}
 
 // readMethods is everything this package ever sends; tests assert it (no writing methods).
 var readMethods = map[string]bool{
-	"listDevices": true, "getParamset": true, "system.multicall": true,
+	"listDevices": true, "getParamset": true, "system.multicall": true, "listBidcosInterfaces": true,
 	"Session.login": true, "Session.logout": true, "Session.renew": true, "Device.listAllDetail": true, "Room.getAll": true,
 }
 
@@ -147,6 +147,34 @@ func (c *Client) Values(ctx context.Context, iface string, channels []string) (m
 		}
 	}
 	return out, nil
+}
+
+// BidcosDutyCycle reads the duty cycle (percent of the legal transmit time used) of the BidCos radio interfaces
+// (listBidcosInterfaces of rfd, local, no radio traffic) and returns the highest; ok = false when BidCos is not
+// installed or reports none. The interfaces' addresses (serials) are not returned.
+func (c *Client) BidcosDutyCycle(ctx context.Context) (int, bool, error) {
+	v, err := c.call(ctx, "BidCos-RF", "listBidcosInterfaces")
+	if err != nil {
+		return 0, false, err
+	}
+	list, _ := v.([]any)
+	highest, ok := 0, false
+	for _, e := range list {
+		m, _ := e.(map[string]any)
+		var dc int
+		switch x := m["DUTY_CYCLE"].(type) {
+		case int:
+			dc = x
+		case float64:
+			dc = int(x)
+		default:
+			continue
+		}
+		if !ok || dc > highest {
+			highest, ok = dc, true
+		}
+	}
+	return highest, ok, nil
 }
 
 // Meta is what the WebUI knows about a device: the name a person gave it and its room.

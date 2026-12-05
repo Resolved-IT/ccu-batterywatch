@@ -1,0 +1,37 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://batterywatch.invalid/schemas/connector/service-messages-v1.json",
+  "title": "BatteryWatch connector service messages v1 (POST /connector/v1/service-messages)",
+  "description": "Complete list of the service messages the hub shows right now (like the CCU's own list). A message missing from a later list counts as gone. Sent only when the config says service_messages: true (Plus).",
+  "type": "object",
+  "required": ["schema_version", "observed_at", "messages"],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "observed_at": { "type": "string", "format": "date-time", "description": "When the hub was read" },
+    "messages": {
+      "type": "array",
+      "maxItems": 1000,
+      "items": {
+        "type": "object",
+        "required": ["external_id", "code"],
+        "properties": {
+          "external_id": {
+            "type": "string", "minLength": 1, "maxLength": 255,
+            "description": "Pseudonymous device id, formed like the inventory's external_id (so a battery device links to its messages); 'hub' for the hub itself"
+          },
+          "code": {
+            "enum": ["unreachable", "config_pending", "update_pending", "sabotage", "duty_cycle", "error"],
+            "description": "unreachable (UNREACH), config_pending (CONFIG_PENDING), update_pending (UPDATE_PENDING / firmware update available), sabotage (SABOTAGE / ERROR_SABOTAGE), duty_cycle (device or hub transmit limit reached), error (other ERROR_* flags of the device)"
+          },
+          "name": { "type": ["string", "null"], "maxLength": 200 },
+          "room": { "type": ["string", "null"], "maxLength": 100 },
+          "model": { "type": ["string", "null"], "maxLength": 100 },
+          "since": { "type": ["string", "null"], "format": "date-time", "description": "When the hub first showed it, if known" },
+          "detail": { "type": ["string", "null"], "maxLength": 100, "description": "Short technical detail, e.g. the ERROR_* parameter name; never addresses or serials" }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "additionalProperties": false
+}

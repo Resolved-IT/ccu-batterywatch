@@ -1,6 +1,8 @@
 // Package runner is the connector's loop (CONNECTORS.md "Timing and resilience"): inventory and all values at start
 // and every 6 hours, cached CCU values every 2 minutes, changes batched (server config, default 5 min) but a new
-// low-battery flag sent after 30 s, heartbeat every 15 min. The queue survives restarts, is bounded (5000 events,
+// low-battery flag sent after 30 s, heartbeat every 15 min. With service messages switched on (D28, Plus) every poll
+// also reads the maintenance channel of all devices (cached, no radio traffic) and the BidCos duty cycle, and sends
+// the complete list when it changes and with every heartbeat. The queue survives restarts, is bounded (5000 events,
 // 7 days) and collapses unchanged values. Offline means no data, never invented values. It sends no commands.
 package runner
 
@@ -78,13 +80,25 @@ type Runner struct {
 	reconcileFailures int
 	// partial: the last device list missed an interface, so the inventory is not complete (no removals)
 	partial bool
+
+	// Service messages (D28): all listed devices (also mains), the messages per device address ("hub" for the hub)
+	allDevices      []ccu.Device
+	svc             map[string]svcEntry
+	serviceMessages bool // config says true
+	svcFresh        bool // read all devices since service messages were switched on
+	svcSent         string
+}
+
+type svcEntry struct {
+	iface    string
+	messages []bw.ServiceMessage
 }
 
 func New(c *ccu.Client, b *bw.Client, salt, dataDir string, log *slog.Logger) *Runner {
 	return &Runner{
 		CCU: c, BW: b, Salt: salt, DataDir: dataDir, Log: log, Now: time.Now,
 		Interval: func(d time.Duration) time.Duration { return time.Duration(float64(d) * (0.8 + 0.4*mrand.Float64())) },
-		Devices:  map[string]collect.Device{}, last: map[string]collect.Reading{}, meta: map[string]ccu.Meta{},
+		Devices:  map[string]collect.Device{}, last: map[string]collect.Reading{}, meta: map[string]ccu.Meta{}, svc: map[string]svcEntry{},
 		batch: 5 * time.Minute, heartbeat: 15 * time.Minute, maxEvents: 100, maxDevices: 500,
 	}
 }
@@ -159,6 +173,14 @@ func (r *Runner) apply(cfg *bw.Config) {
 	if cfg.MaxDevicesPerChunk > 0 {
 		r.maxDevices = cfg.MaxDevicesPerChunk
 	}
+	if cfg.ServiceMessages != r.serviceMessages {
+		// Switched on: read all devices at the next poll before the first list goes out. Switched off: send nothing;
+		// when it comes back, the list goes out again in full.
+		r.serviceMessages, r.svcFresh, r.svcSent = cfg.ServiceMessages, false, ""
+		if cfg.ServiceMessages && r.nextPoll.After(r.Now()) {
+			r.nextPoll = r.Now()
+		}
+	}
 	if l := len(cfg.MatchSecret); l >= 16 && l <= 64 && cfg.MatchSecret != r.matchSecret {
 		hadDevices := r.matchSecret != "" || len(r.Devices) > 0
 		r.matchSecret = cfg.MatchSecret
@@ -199,6 +221,8 @@ func (r *Runner) Reconcile(ctx context.Context) {
 	}
 
 	values, valueFailed := r.readValues(ctx, list)
+	r.updateDeviceList(list, failed)
+	r.updateServiceMessages(ctx, list, values)
 	unreachable := map[string]bool{}
 	for _, iface := range append(failed, valueFailed...) {
 		unreachable[iface] = true
@@ -255,6 +279,93 @@ func (r *Runner) Reconcile(ctx context.Context) {
 		}
 	}
 	r.Flush(ctx)
+	r.sendServiceMessages(ctx, false)
+}
+
+// updateDeviceList keeps all listed devices for service messages; an interface that did not answer keeps its
+// devices and their messages (missing from this round is not gone from the CCU).
+func (r *Runner) updateDeviceList(list []ccu.Device, failed []string) {
+	down := map[string]bool{}
+	for _, iface := range failed {
+		down[iface] = true
+	}
+	all := append([]ccu.Device(nil), list...)
+	listed := map[string]bool{}
+	for _, d := range list {
+		listed[d.Address] = true
+	}
+	for _, d := range r.allDevices {
+		if down[d.Interface] && !listed[d.Address] {
+			all = append(all, d)
+			listed[d.Address] = true
+		}
+	}
+	r.allDevices = all
+	for address, e := range r.svc {
+		if address != collect.HubExternalID && !listed[address] && !down[e.iface] {
+			delete(r.svc, address)
+		}
+	}
+}
+
+// updateServiceMessages takes the messages of every device that answered; a device without values this time keeps
+// its last messages (no data is not "fixed"). The hub's duty cycle is read only while service messages are on.
+func (r *Runner) updateServiceMessages(ctx context.Context, list []ccu.Device, values map[string]map[string]any) {
+	for _, d := range list {
+		if v, ok := values[d.Address+":0"]; ok {
+			r.svc[d.Address] = svcEntry{iface: d.Interface, messages: collect.ServiceMessages(d, r.meta[d.Address], r.Salt, v)}
+		}
+	}
+	if !r.serviceMessages {
+		return
+	}
+	if percent, ok, err := r.CCU.BidcosDutyCycle(ctx); err == nil {
+		delete(r.svc, collect.HubExternalID)
+		if m := collect.HubDutyCycle(percent); ok && m != nil {
+			r.svc[collect.HubExternalID] = svcEntry{iface: "BidCos-RF", messages: []bw.ServiceMessage{*m}}
+		}
+	} // not readable (no BidCos radio, rfd busy): keep the last state
+	r.svcFresh = true
+}
+
+// currentServiceMessages is the complete list, sorted, at most bw.MaxServiceMessages.
+func (r *Runner) currentServiceMessages() []bw.ServiceMessage {
+	list := []bw.ServiceMessage{}
+	for _, e := range r.svc {
+		list = append(list, e.messages...)
+	}
+	collect.SortServiceMessages(list)
+	if len(list) > bw.MaxServiceMessages {
+		list = list[:bw.MaxServiceMessages]
+	}
+	return list
+}
+
+// sendServiceMessages sends the complete list when it changed, or always (heartbeat), while the config says so.
+func (r *Runner) sendServiceMessages(ctx context.Context, always bool) {
+	if !r.serviceMessages || !r.svcFresh || !r.maySend() {
+		return
+	}
+	list := r.currentServiceMessages()
+	data, _ := json.Marshal(list)
+	if !always && string(data) == r.svcSent {
+		return
+	}
+	err := r.BW.ServiceMessages(ctx, r.Now(), list)
+	switch {
+	case err == nil:
+		r.svcSent = string(data)
+		r.succeeded()
+	case errors.Is(err, bw.ErrServiceMessagesDisabled):
+		// No Plus or switched off in the app: stop until the config says true again
+		r.Log.Info("service messages switched off by BatteryWatch")
+		r.serviceMessages, r.svcFresh, r.svcSent = false, false, ""
+	case errors.Is(err, bw.ErrRejected):
+		r.svcSent = string(data) // the same list would be refused again; the next change is sent
+		r.handle(err, nil)
+	default:
+		r.handle(err, nil)
+	}
 }
 
 func (r *Runner) knownPath() string { return filepath.Join(r.DataDir, "known.json") }
@@ -300,17 +411,26 @@ func (r *Runner) byAddress(address string) (collect.Device, bool) {
 	return collect.Device{}, false
 }
 
-// Poll reads the cached values of the known devices and queues what changed.
+// Poll reads the cached values of the known devices and queues what changed; with service messages on, it reads all
+// devices (still cached values only) and sends the service messages when they changed.
 func (r *Runner) Poll(ctx context.Context) {
 	r.nextPoll = r.Now().Add(PollInterval)
-	if r.Stopped || len(r.Devices) == 0 {
+	withMessages := r.serviceMessages && len(r.allDevices) > 0
+	if r.Stopped || len(r.Devices) == 0 && !withMessages {
 		return
 	}
 	list := make([]ccu.Device, 0, len(r.Devices))
 	for _, d := range r.Devices {
 		list = append(list, d.CCU)
 	}
+	if withMessages {
+		list = r.allDevices
+	}
 	values, _ := r.readValues(ctx, list)
+	if withMessages {
+		r.updateServiceMessages(ctx, list, values)
+		defer r.sendServiceMessages(ctx, false)
+	}
 	for _, d := range r.Devices {
 		if _, ok := values[d.CCU.Address+":0"]; !ok {
 			continue // not answered this time: no data, nothing invented
@@ -442,6 +562,7 @@ func (r *Runner) Heartbeat(ctx context.Context) {
 	}
 	r.succeeded()
 	r.apply(cfg)
+	r.sendServiceMessages(ctx, true)
 	r.SaveQueue()
 }
 
@@ -503,7 +624,8 @@ func (r *Runner) SaveQueue() {
 	}
 	webui.WriteStatus(r.DataDir, webui.Status{Devices: len(r.Devices), WithMatchKey: withKey, QueueLength: len(r.Queue),
 		DroppedEvents: r.Dropped, Stopped: r.Stopped, NamesAvailable: !r.namesUnavailable, LastSuccess: r.LastSuccess,
-		LastError: r.LastError, UpdatedAt: r.Now()})
+		LastError: r.LastError, ServiceMessagesEnabled: r.serviceMessages, ServiceMessages: r.openServiceMessages(),
+		UpdatedAt: r.Now()})
 	r.saveQueue()
 }
 
@@ -527,7 +649,16 @@ func (r *Runner) Status() map[string]any {
 		}
 	}
 	return map[string]any{"devices": len(r.Devices), "devices_with_match_key": withKey, "queue_length": len(r.Queue),
-		"dropped_events": r.Dropped, "stopped": r.Stopped, "last_error": r.LastError, "names_available": !r.namesUnavailable}
+		"dropped_events": r.Dropped, "stopped": r.Stopped, "last_error": r.LastError, "names_available": !r.namesUnavailable,
+		"service_messages_enabled": r.serviceMessages, "service_messages": r.openServiceMessages()}
+}
+
+// openServiceMessages: number of current service messages, 0 while they are switched off.
+func (r *Runner) openServiceMessages() int {
+	if !r.serviceMessages {
+		return 0
+	}
+	return len(r.currentServiceMessages())
 }
 
 func randomHex(n int) string {

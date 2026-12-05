@@ -110,6 +110,7 @@ form:has(input[name=confirm]:not(:checked)) button.danger { opacity:.45; cursor:
         <dt>{{t $.T "devices"}}</dt><dd>{{.Devices}}</dd>
         <dt>{{t $.T "withKey"}}</dt><dd>{{.WithMatchKey}}</dd>
         <dt>{{t $.T "queue"}}</dt><dd>{{.QueueLength}}</dd>
+        {{if .ServiceMessagesEnabled}}<dt>{{t $.T "serviceMessages"}}</dt><dd>{{.ServiceMessages}}</dd>{{end}}
         <dt>{{t $.T "lastSuccess"}}</dt><dd>{{if .LastSuccess.IsZero}}{{t $.T "never"}}{{else}}{{.LastSuccess.Local.Format "02.01.2006 15:04"}}{{end}}</dd>
         {{if .LastError}}<dt>{{t $.T "lastError"}}</dt><dd>{{.LastError}}</dd>{{end}}
       </dl>
