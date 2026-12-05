@@ -12,6 +12,10 @@ import (
 // HubExternalID is the external id of the hub itself in service messages (BidCos interface duty cycle).
 const HubExternalID = "hub"
 
+// StickyDetail marks an unreachable message that is only sticky: the device answers again, but the CCU keeps showing
+// "communication was disturbed" until someone confirms it in the WebUI. Shown, not warned about (server).
+const StickyDetail = "STICKY_UNREACH"
+
 // HubDutyCycleLimit: from this duty cycle (percent) the hub reports a duty cycle problem; at 100 % it stops sending.
 const HubDutyCycleLimit = 98
 
@@ -42,6 +46,10 @@ func ServiceMessages(d ccu.Device, meta ccu.Meta, salt string, maintenance map[s
 			errorParams = append(errorParams, param)
 		}
 	}
+	sticky := !codes[bw.CodeUnreachable] && active(maintenance["STICKY_UNREACH"])
+	if sticky {
+		codes[bw.CodeUnreachable] = true
+	}
 	if len(codes) == 0 && len(errorParams) == 0 {
 		return nil
 	}
@@ -55,6 +63,9 @@ func ServiceMessages(d ccu.Device, meta ccu.Meta, salt string, maintenance map[s
 	for code := range codes {
 		m := base
 		m.Code = code
+		if code == bw.CodeUnreachable && sticky {
+			m.Detail = StickyDetail
+		}
 		out = append(out, m)
 	}
 	if len(errorParams) > 0 {

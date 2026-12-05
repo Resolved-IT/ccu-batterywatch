@@ -28,6 +28,16 @@ type Interface struct {
 // Interfaces read by the connector.
 var Interfaces = []Interface{{"HmIP-RF", 2010}, {"BidCos-RF", 2001}}
 
+// GroupInterface: heating groups ("INT000…") of the CCU's VirtualDevices process. No batteries; read only for service
+// messages (a group reports its own unreachable/config pending), so its absence never makes an inventory partial.
+const GroupInterface = "VirtualDevices"
+
+// groupPort and groupPath: the VirtualDevices XML-RPC endpoint on the CCU (OpenCCU and CCU3)
+const (
+	groupPort = 9292
+	groupPath = "/groups"
+)
+
 // readMethods is everything this package ever sends; tests assert it (no writing methods).
 var readMethods = map[string]bool{
 	"listDevices": true, "getParamset": true, "system.multicall": true, "listBidcosInterfaces": true,
@@ -46,7 +56,9 @@ type Device struct {
 type Client struct {
 	Host string
 	// Ports per interface name; defaults from Interfaces (tests point them to fakes)
-	Ports    map[string]int
+	Ports map[string]int
+	// Paths per interface name (VirtualDevices listens on /groups); default "/"
+	Paths    map[string]string
 	HTTPPort int
 	HTTP     *http.Client
 }
@@ -57,11 +69,17 @@ func New(host string) *Client {
 	for _, i := range Interfaces {
 		ports[i.Name] = i.Port
 	}
-	return &Client{Host: host, Ports: ports, HTTPPort: 80, HTTP: &http.Client{Timeout: 60 * time.Second}}
+	ports[GroupInterface] = groupPort
+	return &Client{Host: host, Ports: ports, Paths: map[string]string{GroupInterface: groupPath}, HTTPPort: 80,
+		HTTP: &http.Client{Timeout: 60 * time.Second}}
 }
 
 func (c *Client) xml(iface string) *xmlrpc.Client {
-	x := xmlrpc.New(fmt.Sprintf("http://%s:%d/", c.Host, c.Ports[iface]))
+	path := c.Paths[iface]
+	if path == "" {
+		path = "/"
+	}
+	x := xmlrpc.New(fmt.Sprintf("http://%s:%d%s", c.Host, c.Ports[iface], path))
 	x.HTTP = c.HTTP
 	return x
 }
@@ -95,23 +113,42 @@ func (c *Client) ListDevicesPartial(ctx context.Context) ([]Device, []string, er
 			continue
 		}
 		answered++
-		list, _ := v.([]any)
-		for _, e := range list {
-			m, _ := e.(map[string]any)
-			address, _ := m["ADDRESS"].(string)
-			if address == "" || strings.Contains(address, ":") {
-				continue // channels
-			}
-			typ, _ := m["TYPE"].(string)
-			fw, _ := m["FIRMWARE"].(string)
-			out = append(out, Device{Interface: iface.Name, Address: address, Type: typ, Firmware: fw})
-		}
+		out = append(out, topLevel(iface.Name, v)...)
 	}
 	if answered == 0 {
 		return nil, failed, errors.Join(errs...)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Address < out[j].Address })
 	return out, failed, nil
+}
+
+// ListGroups lists the heating groups of the VirtualDevices process (empty when the CCU has none). Only for service
+// messages; an error means "not readable now", not "no groups".
+func (c *Client) ListGroups(ctx context.Context) ([]Device, error) {
+	v, err := c.call(ctx, GroupInterface, "listDevices")
+	if err != nil {
+		return nil, err
+	}
+	out := topLevel(GroupInterface, v)
+	sort.Slice(out, func(i, j int) bool { return out[i].Address < out[j].Address })
+	return out, nil
+}
+
+// topLevel turns a listDevices answer into its top-level devices (channels left out).
+func topLevel(iface string, v any) []Device {
+	var out []Device
+	list, _ := v.([]any)
+	for _, e := range list {
+		m, _ := e.(map[string]any)
+		address, _ := m["ADDRESS"].(string)
+		if address == "" || strings.Contains(address, ":") {
+			continue // channels
+		}
+		typ, _ := m["TYPE"].(string)
+		fw, _ := m["FIRMWARE"].(string)
+		out = append(out, Device{Interface: iface, Address: address, Type: typ, Firmware: fw})
+	}
+	return out
 }
 
 // Values reads the cached VALUES paramset of the given channels ("ADDRESS:0") of one interface in one

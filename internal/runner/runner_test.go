@@ -632,3 +632,43 @@ func TestServiceMessagesKeptWhileAnInterfaceIsDown(t *testing.T) {
 		t.Fatalf("%v", got)
 	}
 }
+
+// Heating groups of the VirtualDevices process report their own service messages; their process being absent changes
+// nothing else (no partial inventory).
+func TestGroupServiceMessagesFromVirtualDevices(t *testing.T) {
+	s := newSetup(t)
+	s.server.svcOn = true
+	const group = "INT0000099"
+	s.ccu.mu.Lock()
+	s.ccu.values[group+":0"] = map[string]string{"UNREACH": "<boolean>1</boolean>"}
+	s.ccu.mu.Unlock()
+	groups := httptest.NewServer(s.ccu.xmlrpc(device("HmIP-HEATING", group)))
+	t.Cleanup(groups.Close)
+	s.r.CCU.Ports[ccu.GroupInterface] = port(groups.URL)
+
+	ctx := context.Background()
+	s.r.LoadConfig(ctx)
+	s.r.Reconcile(ctx)
+	got := s.lastServices(t)
+	if len(got) != 1 || got[0]["code"] != "unreachable" || got[0]["external_id"] != collect.ExternalID("salt", ccu.GroupInterface, group) {
+		t.Fatalf("group message expected: %v", got)
+	}
+	if inv := s.server.inventories[0]; inv["final"] != true {
+		t.Fatalf("groups must not touch the inventory: %v", inv)
+	}
+
+	// Sticky after it answers again; then confirmed in the CCU: gone
+	s.ccu.set(group+":0", "UNREACH", "<boolean>0</boolean>")
+	s.ccu.set(group+":0", "STICKY_UNREACH", "<boolean>1</boolean>")
+	s.advance(PollInterval)
+	s.r.Poll(ctx)
+	if got := s.lastServices(t); len(got) != 1 || got[0]["detail"] != collect.StickyDetail {
+		t.Fatalf("sticky expected: %v", got)
+	}
+	s.ccu.set(group+":0", "STICKY_UNREACH", "<boolean>0</boolean>")
+	s.advance(PollInterval)
+	s.r.Poll(ctx)
+	if got := s.lastServices(t); len(got) != 0 {
+		t.Fatalf("confirmed: no message expected: %v", got)
+	}
+}

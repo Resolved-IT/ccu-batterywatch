@@ -49,6 +49,20 @@ func TestServiceMessagesSabotageAndQuietDevice(t *testing.T) {
 	}
 }
 
+// STICKY_UNREACH: the device answers again, but the CCU keeps the message until it is confirmed in the WebUI.
+func TestStickyUnreachIsAnUnreachableMessageWithDetail(t *testing.T) {
+	d := ccu.Device{Interface: "HmIP-RF", Address: "0000000000AB09", Type: "HmIP-SWDO"}
+	got := ServiceMessages(d, ccu.Meta{}, "salt", map[string]any{"UNREACH": false, "STICKY_UNREACH": true})
+	if len(got) != 1 || got[0].Code != bw.CodeUnreachable || got[0].Detail != StickyDetail {
+		t.Fatalf("%+v", got)
+	}
+	// Unreachable right now wins: no sticky detail
+	now := ServiceMessages(d, ccu.Meta{}, "salt", map[string]any{"UNREACH": true, "STICKY_UNREACH": true})
+	if len(now) != 1 || now[0].Detail != "" {
+		t.Fatalf("%+v", now)
+	}
+}
+
 func TestHubDutyCycle(t *testing.T) {
 	if HubDutyCycle(97) != nil {
 		t.Fatal("97 % is fine")

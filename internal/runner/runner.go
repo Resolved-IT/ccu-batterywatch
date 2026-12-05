@@ -302,7 +302,8 @@ func (r *Runner) updateDeviceList(list []ccu.Device, failed []string) {
 	}
 	r.allDevices = all
 	for address, e := range r.svc {
-		if address != collect.HubExternalID && !listed[address] && !down[e.iface] {
+		// Groups and the hub are kept up to date in updateServiceMessages
+		if address != collect.HubExternalID && e.iface != ccu.GroupInterface && !listed[address] && !down[e.iface] {
 			delete(r.svc, address)
 		}
 	}
@@ -319,6 +320,7 @@ func (r *Runner) updateServiceMessages(ctx context.Context, list []ccu.Device, v
 	if !r.serviceMessages {
 		return
 	}
+	r.updateGroupMessages(ctx)
 	if percent, ok, err := r.CCU.BidcosDutyCycle(ctx); err == nil {
 		delete(r.svc, collect.HubExternalID)
 		if m := collect.HubDutyCycle(percent); ok && m != nil {
@@ -326,6 +328,38 @@ func (r *Runner) updateServiceMessages(ctx context.Context, list []ccu.Device, v
 		}
 	} // not readable (no BidCos radio, rfd busy): keep the last state
 	r.svcFresh = true
+}
+
+// updateGroupMessages reads the heating groups (VirtualDevices) and their cached maintenance values. Not readable now
+// (no such process, busy): keep the last state. A group that is gone loses its messages.
+func (r *Runner) updateGroupMessages(ctx context.Context) {
+	groups, err := r.CCU.ListGroups(ctx)
+	if err != nil {
+		return
+	}
+	listed := map[string]bool{}
+	channels := make([]string, 0, len(groups))
+	for _, g := range groups {
+		listed[g.Address] = true
+		channels = append(channels, g.Address+":0")
+	}
+	for address, e := range r.svc {
+		if e.iface == ccu.GroupInterface && !listed[address] {
+			delete(r.svc, address)
+		}
+	}
+	if len(groups) == 0 {
+		return
+	}
+	values, err := r.CCU.Values(ctx, ccu.GroupInterface, channels)
+	if err != nil {
+		return
+	}
+	for _, g := range groups {
+		if v, ok := values[g.Address+":0"]; ok {
+			r.svc[g.Address] = svcEntry{iface: g.Interface, messages: collect.ServiceMessages(g, r.meta[g.Address], r.Salt, v)}
+		}
+	}
 }
 
 // currentServiceMessages is the complete list, sorted, at most bw.MaxServiceMessages.
